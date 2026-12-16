@@ -1,5 +1,5 @@
 class GithubHarden < Formula
-  desc "Audit GitHub accounts, organisations, repositories, and forks against security standards"
+  desc "Audit GitHub accounts, orgs, repos, and forks against security standards"
   homepage "https://github.com/DeiAsPie/homebrew-github-harden"
   version "0.2.0"
   license "AGPL-3.0-or-later"
