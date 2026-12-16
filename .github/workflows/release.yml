@@ -43,11 +43,11 @@ jobs:
             ver="${last_tag#v}"
             IFS='.' read -r major minor patch <<< "$ver"
             commits=$(git log "${last_tag}..HEAD" --format='%s%n%b')
-            if printf '%s\n' "$commits" | grep -qE '(^BREAKING CHANGE:|^[a-z]+(\([^)]*\))?!:)'; then
+            if grep -qE '(^BREAKING CHANGE:|^[a-z]+(\([^)]*\))?!:)' <<<"$commits"; then
               major=$((major + 1))
               minor=0
               patch=0
-            elif printf '%s\n' "$commits" | grep -qE '^feat(\([^)]*\))?:'; then
+            elif grep -qE '^feat(\([^)]*\))?:' <<<"$commits"; then
               minor=$((minor + 1))
               patch=0
             else
@@ -156,7 +156,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          cat *.sha256 > SHA256SUMS.txt
+          cat ./*.sha256 > SHA256SUMS.txt
 
       - name: Create GitHub Release
         env:
@@ -229,7 +229,7 @@ jobs:
           fi
 
           b64=$(base64 -w 0 Formula/github-harden.rb)
-          query='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }'
+          query=$(printf 'mutation(\x24input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: \x24input) { commit { oid } } }')
           jq -n \
             --arg query "$query" \
             --arg repo "$REPO" \

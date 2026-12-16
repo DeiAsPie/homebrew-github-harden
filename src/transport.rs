@@ -427,13 +427,15 @@ pub struct RecordedCommand {
     pub clear_env: Vec<String>,
 }
 
+type CommandFixtureMap = HashMap<(String, Vec<String>), VecDeque<CommandOutput>>;
+
 /// Offline test transport backed by fixture queues and an isolated temporary `HOME`.
 pub struct MockTransport {
     temp_home: TempDir,
     env: Mutex<HashMap<String, String>>,
     http_fixtures: Mutex<HashMap<(Method, String), VecDeque<ApiResponse>>>,
     graphql_fixtures: Mutex<VecDeque<ApiResponse>>,
-    command_fixtures: Mutex<HashMap<(String, Vec<String>), VecDeque<CommandOutput>>>,
+    command_fixtures: Mutex<CommandFixtureMap>,
     prompt_responses: Mutex<VecDeque<String>>,
     confirm_responses: Mutex<VecDeque<bool>>,
     recorded_requests: Mutex<Vec<ApiRequest>>,

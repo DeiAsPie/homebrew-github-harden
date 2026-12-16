@@ -355,16 +355,28 @@ async fn fetch_ruleset_list_and_details(
     Ok(Ok(details))
 }
 
+struct StandardRulesetScope<'a> {
+    owner: &'a str,
+    base_path: &'a str,
+    repo_include: Option<&'a str>,
+    create_enforcement: &'a str,
+    label: &'a str,
+    source_filter: Option<&'a str>,
+}
+
 fn plan_standard_rulesets(
-    owner: &str,
-    base_path: &str,
+    scope: &StandardRulesetScope<'_>,
     details: &[Value],
-    repo_include: Option<&str>,
-    create_enforcement: &str,
-    label: &str,
-    source_filter: Option<&str>,
     store: &mut PlanStore,
 ) {
+    let StandardRulesetScope {
+        owner,
+        base_path,
+        repo_include,
+        create_enforcement,
+        label,
+        source_filter,
+    } = *scope;
     for name in STANDARD_RULESETS {
         if source_filter.is_some()
             && details.iter().any(|r| {
@@ -445,13 +457,15 @@ pub async fn plan_org_rulesets(
     match fetch_ruleset_list_and_details(transport, org, &base_path, "organisation", store).await? {
         Ok(details) => {
             plan_standard_rulesets(
-                org,
-                &base_path,
+                &StandardRulesetScope {
+                    owner: org,
+                    base_path: &base_path,
+                    repo_include: Some("~ALL"),
+                    create_enforcement: "evaluate",
+                    label: "organisation ",
+                    source_filter: None,
+                },
                 &details,
-                Some("~ALL"),
-                "evaluate",
-                "organisation ",
-                None,
                 store,
             );
         }
@@ -671,13 +685,15 @@ pub async fn plan_repo_rulesets(
     }
 
     plan_standard_rulesets(
-        owner,
-        &base_path,
+        &StandardRulesetScope {
+            owner,
+            base_path: &base_path,
+            repo_include: None,
+            create_enforcement: "active",
+            label: "",
+            source_filter: Some("Repository"),
+        },
         &details,
-        None,
-        "active",
-        "",
-        Some("Repository"),
         store,
     );
 
