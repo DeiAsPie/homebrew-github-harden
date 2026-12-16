@@ -23,8 +23,8 @@ async fn main() -> ExitCode {
         }
     };
 
-    let mut out = io::stdout().lock();
-    let mut err = io::stderr().lock();
+    let mut out = io::stdout();
+    let mut err = io::stderr();
     match run_app(&transport, mode, &mut out, &mut err).await {
         Ok(code) => ExitCode::from(code as u8),
         Err(e) => {
