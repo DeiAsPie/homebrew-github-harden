@@ -4,9 +4,9 @@ use serde_json::{json, Map, Value};
 
 use crate::fetcher::{api_error_message, fetch_raw_repo_file, RawFileResult};
 use crate::plan_store::{PlanMethod, PlanRecord, PlanStore};
-use crate::policy::strict_required_status_checks_policy;
 use crate::rulesets::{
-    build_ruleset_body, diff_standard_shape, keep_wider_include, CHECKS_RULESET,
+    build_ruleset_body, diff_standard_shape, keep_wider_include,
+    strict_required_status_checks_policy, CHECKS_RULESET,
 };
 use crate::transport::{ApiRequest, Method, Transport, TransportError};
 

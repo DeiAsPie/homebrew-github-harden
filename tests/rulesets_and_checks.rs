@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use github_harden::checks::{plan_repo_checks, ChecksContext, GUARD_PATH, GUARD_WORKFLOW};
 use github_harden::plan_store::{ApplyMode, PlanMethod, PlanRecord, PlanStore};
-use github_harden::rulesets::{plan_org_rulesets, plan_repo_rulesets, RulesetContext};
+use github_harden::rulesets::{
+    plan_org_rulesets, plan_repo_rulesets, strict_required_status_checks_policy, RulesetContext,
+};
 use github_harden::transport::{Method, MockTransport};
 use serde_json::json;
 
@@ -651,4 +653,49 @@ async fn test_send_guard_asks_private_email_confirm_once_across_multiple_repos()
     assert_eq!(report.applied_count, 2);
     assert_eq!(report.failed_count, 0);
     assert_eq!(mock.recorded_confirms().len(), 2);
+}
+
+#[test]
+fn test_strict_required_status_checks_policy_matches_active_default_branch_merge_queue() {
+    assert!(strict_required_status_checks_policy(&[], "main"));
+
+    let eval_mq = vec![json!({
+        "target": "branch",
+        "enforcement": "evaluate",
+        "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"] } },
+        "rules": [{ "type": "merge_queue" }]
+    })];
+    assert!(strict_required_status_checks_policy(&eval_mq, "main"));
+
+    let tag_mq = vec![json!({
+        "target": "tag",
+        "enforcement": "active",
+        "conditions": { "ref_name": { "include": ["~ALL"] } },
+        "rules": [{ "type": "merge_queue" }]
+    })];
+    assert!(strict_required_status_checks_policy(&tag_mq, "main"));
+
+    let feature_branch_mq = vec![json!({
+        "target": "branch",
+        "enforcement": "active",
+        "conditions": { "ref_name": { "include": ["refs/heads/feature"] } },
+        "rules": [{ "type": "merge_queue" }]
+    })];
+    assert!(strict_required_status_checks_policy(
+        &feature_branch_mq,
+        "main"
+    ));
+
+    for include_pattern in ["~ALL", "~DEFAULT_BRANCH", "refs/heads/main"] {
+        let active_mq = vec![json!({
+            "target": "branch",
+            "enforcement": "active",
+            "conditions": { "ref_name": { "include": [include_pattern] } },
+            "rules": [{ "type": "merge_queue" }]
+        })];
+        assert!(
+            !strict_required_status_checks_policy(&active_mq, "main"),
+            "expected strict=false for active merge_queue on {include_pattern}"
+        );
+    }
 }

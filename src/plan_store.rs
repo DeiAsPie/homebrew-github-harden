@@ -1,9 +1,61 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::policy::MergeSettings;
 use crate::transport::{ApiRequest, Method, Transport, TransportError};
+
+/// Repository merge settings enforced by `github-harden`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeSettings {
+    pub allow_merge_commit: bool,
+    pub allow_squash_merge: bool,
+    pub allow_rebase_merge: bool,
+    pub delete_branch_on_merge: bool,
+    pub allow_update_branch: bool,
+    pub allow_auto_merge: bool,
+}
+
+impl Default for MergeSettings {
+    fn default() -> Self {
+        Self {
+            allow_merge_commit: true,
+            allow_squash_merge: true,
+            allow_rebase_merge: true,
+            delete_branch_on_merge: true,
+            allow_update_branch: true,
+            allow_auto_merge: false,
+        }
+    }
+}
+
+impl MergeSettings {
+    pub fn to_json_value(&self) -> Value {
+        serde_json::to_value(self).expect("MergeSettings serializes to JSON")
+    }
+
+    /// Compare `self` against a GitHub repository JSON object and return a
+    /// semicolon-separated diff string if any policy-managed field differs.
+    pub fn diff_against(&self, current: &Value) -> Option<String> {
+        let want = self.to_json_value();
+        let want_obj = want.as_object()?;
+        let mut diffs = Vec::new();
+        for (key, expected) in want_obj {
+            let actual = current.get(key);
+            if actual != Some(expected) {
+                let actual_str = actual
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "null".to_string());
+                diffs.push(format!("{key} {actual_str} -> {expected}"));
+            }
+        }
+        if diffs.is_empty() {
+            None
+        } else {
+            Some(diffs.join("; "))
+        }
+    }
+}
 
 /// Write operation kind for a planned change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

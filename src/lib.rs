@@ -7,6 +7,5 @@ pub mod fetcher;
 pub mod guard;
 pub mod inspector;
 pub mod plan_store;
-pub mod policy;
 pub mod rulesets;
 pub mod transport;
