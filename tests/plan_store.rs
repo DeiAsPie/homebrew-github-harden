@@ -1,8 +1,8 @@
-use github_setup::plan_store::{ApplyMode, PlanMethod, PlanRecord, PlanStore};
-use github_setup::policy::{
+use github_harden::plan_store::{ApplyMode, PlanMethod, PlanRecord, PlanStore};
+use github_harden::policy::{
     managed_git_config_keys, strict_required_status_checks_policy, MergeSettings,
 };
-use github_setup::transport::{Method, MockTransport};
+use github_harden::transport::{Method, MockTransport};
 use serde_json::json;
 
 #[tokio::test]

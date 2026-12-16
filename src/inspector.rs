@@ -1212,7 +1212,7 @@ pub fn format_audit_output(result: &AuditResult, details: bool) -> String {
             "\nFindings: {total} in {n} group(s). Low-risk fixes: {low_count}. Fixes with their own question: {own_count}. For you to do: {}.\n",
             reports.len()
         ));
-        out.push_str("The reason for each fix and the list per repository: github-setup --details\n");
+        out.push_str("The reason for each fix and the list per repository: github-harden --details\n");
     }
 
     out.push_str("Set by hand (GitHub has no API to read these settings):\n");

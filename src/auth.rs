@@ -18,7 +18,7 @@ pub struct ResolvedAuth {
 
 #[derive(Debug, Error)]
 pub enum AuthError {
-    #[error("gh has no token that acts as {login}. Run: github-setup account")]
+    #[error("gh has no token that acts as {login}. Run: github-harden account")]
     NoTokenForAccount { login: String },
     #[error("no GitHub token found in GH_TOKEN, GITHUB_TOKEN, or `gh auth token`")]
     NoDefaultToken,

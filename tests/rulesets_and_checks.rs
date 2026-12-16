@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use github_setup::checks::{plan_repo_checks, ChecksContext, GUARD_PATH, GUARD_WORKFLOW};
-use github_setup::plan_store::{ApplyMode, PlanMethod, PlanRecord, PlanStore};
-use github_setup::rulesets::{plan_org_rulesets, plan_repo_rulesets, RulesetContext};
-use github_setup::transport::{Method, MockTransport};
+use github_harden::checks::{plan_repo_checks, ChecksContext, GUARD_PATH, GUARD_WORKFLOW};
+use github_harden::plan_store::{ApplyMode, PlanMethod, PlanRecord, PlanStore};
+use github_harden::rulesets::{plan_org_rulesets, plan_repo_rulesets, RulesetContext};
+use github_harden::transport::{Method, MockTransport};
 use serde_json::json;
 
 #[tokio::test]
@@ -508,7 +508,7 @@ async fn test_send_guard_creates_pr_and_reports_single_skipped_reason_on_failure
             Method::Post,
             "repos/acme/app/git/refs",
             201,
-            json!({ "ref": "refs/heads/github-setup/privacy-guard", "object": { "sha": "base123" } }),
+            json!({ "ref": "refs/heads/github-harden/privacy-guard", "object": { "sha": "base123" } }),
         )
         .with_graphql_json(
             200,
@@ -558,7 +558,7 @@ async fn test_send_guard_creates_pr_and_reports_single_skipped_reason_on_failure
             Method::Post,
             "repos/acme/app/git/refs",
             201,
-            json!({ "ref": "refs/heads/github-setup/privacy-guard", "object": { "sha": "base123" } }),
+            json!({ "ref": "refs/heads/github-harden/privacy-guard", "object": { "sha": "base123" } }),
         )
         .with_graphql_json(
             403,
@@ -624,7 +624,7 @@ async fn test_send_guard_asks_private_email_confirm_once_across_multiple_repos()
                 Method::Post,
                 &format!("repos/{repo}/git/refs"),
                 201,
-                json!({ "ref": "refs/heads/github-setup/privacy-guard", "object": { "sha": "base123" } }),
+                json!({ "ref": "refs/heads/github-harden/privacy-guard", "object": { "sha": "base123" } }),
             )
             .with_graphql_json(
                 200,

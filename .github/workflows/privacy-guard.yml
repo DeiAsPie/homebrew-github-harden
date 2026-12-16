@@ -1,4 +1,4 @@
-# Written by github-setup. Do not edit: github-setup compares this text.
+# Written by github-harden. Do not edit: github-harden compares this text.
 # pull_request_target takes this workflow from the base branch, so a pull request cannot change its own check.
 # No checkout and no action: the jobs only read the pull request through the API. Nothing from it runs.
 name: privacy-guard

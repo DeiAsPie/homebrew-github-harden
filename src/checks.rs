@@ -11,11 +11,11 @@ use crate::rulesets::{
 use crate::transport::{ApiRequest, Method, Transport, TransportError};
 
 pub const GUARD_PATH: &str = ".github/workflows/privacy-guard.yml";
-pub const GUARD_BRANCH: &str = "github-setup/privacy-guard";
+pub const GUARD_BRANCH: &str = "github-harden/privacy-guard";
 pub const GITHUB_ACTIONS_APP_ID: u64 = 15368;
 pub const GUARD_CHECK_NAMES: [&str; 2] = ["guard-noreply-email", "guard-no-write-all"];
 
-pub const GUARD_WORKFLOW: &str = r#"# Written by github-setup. Do not edit: github-setup compares this text.
+pub const GUARD_WORKFLOW: &str = r#"# Written by github-harden. Do not edit: github-harden compares this text.
 # pull_request_target takes this workflow from the base branch, so a pull request cannot change its own check.
 # No checkout and no action: the jobs only read the pull request through the API. Nothing from it runs.
 name: privacy-guard

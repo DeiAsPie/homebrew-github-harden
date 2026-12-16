@@ -103,9 +103,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          pkg="github-setup-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}"
+          pkg="github-harden-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}"
           mkdir -p "$pkg"
-          cp "target/${{ matrix.target }}/release/github-setup" "$pkg/github-setup"
+          cp "target/${{ matrix.target }}/release/github-harden" "$pkg/github-harden"
           cp LICENSE README.md "$pkg/"
           tar -C "$pkg" -czf "dist/${pkg}.tar.gz" .
           (cd dist && sha256sum "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256")
@@ -113,7 +113,7 @@ jobs:
       - name: Attest build provenance
         uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45 # v2
         with:
-          subject-path: dist/github-setup-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}.tar.gz
+          subject-path: dist/github-harden-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}.tar.gz
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -172,7 +172,7 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Update Formula/github-setup.rb
+      - name: Update Formula/github-harden.rb
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
@@ -182,7 +182,7 @@ jobs:
           ver = os.environ["RELEASE_VERSION"]
           tag = os.environ["RELEASE_TAG"]
           def read_sha(target):
-              with open(f"dist/github-setup-{tag}-{target}.tar.gz.sha256", encoding="utf-8") as fh:
+              with open(f"dist/github-harden-{tag}-{target}.tar.gz.sha256", encoding="utf-8") as fh:
                   return fh.read().split()[0]
           shas = {
               "aarch64-apple-darwin": read_sha("aarch64-apple-darwin"),
@@ -190,13 +190,13 @@ jobs:
               "aarch64-unknown-linux-gnu": read_sha("aarch64-unknown-linux-gnu"),
               "x86_64-unknown-linux-gnu": read_sha("x86_64-unknown-linux-gnu"),
           }
-          with open("Formula/github-setup.rb", encoding="utf-8") as fh:
+          with open("Formula/github-harden.rb", encoding="utf-8") as fh:
               formula = fh.read()
           formula = re.sub(r'^  version "[^"]*"', f'  version "{ver}"', formula, count=1, flags=re.MULTILINE)
           for target, digest in shas.items():
-              pattern = rf'(github-setup-v#\{{version\}}-{re.escape(target)}\.tar\.gz"\n\s+sha256 ")[0-9a-f]{{64}}(")'
+              pattern = rf'(github-harden-v#\{{version\}}-{re.escape(target)}\.tar\.gz"\n\s+sha256 ")[0-9a-f]{{64}}(")'
               formula = re.sub(pattern, rf'\g<1>{digest}\g<2>', formula, count=1)
-          with open("Formula/github-setup.rb", "w", encoding="utf-8") as fh:
+          with open("Formula/github-harden.rb", "w", encoding="utf-8") as fh:
               fh.write(formula)
           PY
 
@@ -210,7 +210,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$branch"
-          git add Formula/github-setup.rb
+          git add Formula/github-harden.rb
           if git diff --cached --quiet; then
             echo "No formula changes to commit"
             exit 0

@@ -1,19 +1,19 @@
 use clap::{Args, Parser, Subcommand};
 
 pub const USAGE_TEXT: &str = "\
-usage: github-setup
+usage: github-harden
          audit the account, your organisations, repositories and forks; show what is not at the
          standard; fix it after you accept. Without a terminal it only reports (exit 1: findings).
-       github-setup --audit
+       github-harden --audit
          non-interactive audit (exit 1: findings)
-       github-setup --details
+       github-harden --details
          the same audit; the findings per repository, each with its reason
        Only one part:
-       github-setup repo [OWNER/REPO...]
-       github-setup repo --all [--forks]
-       github-setup org [ORG...]
-       github-setup account
-       github-setup forks
+       github-harden repo [OWNER/REPO...]
+       github-harden repo --all [--forks]
+       github-harden org [ORG...]
+       github-harden account
+       github-harden forks
 
 The privacy guard workflow goes in with a pull request: merge it, then run again.
 Two account settings have no API: the audit names them and you set them by hand.";
@@ -45,7 +45,7 @@ pub enum CommandMode {
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "github-setup",
+    name = "github-harden",
     disable_help_flag = true,
     disable_help_subcommand = true,
     no_binary_name = false

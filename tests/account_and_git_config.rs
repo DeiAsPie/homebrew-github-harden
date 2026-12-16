@@ -1,5 +1,5 @@
-use github_setup::account::{account_wizard, audit_account};
-use github_setup::transport::{CommandOutput, Method, MockTransport, Transport};
+use github_harden::account::{account_wizard, audit_account};
+use github_harden::transport::{CommandOutput, Method, MockTransport, Transport};
 use serde_json::json;
 
 fn ok_out(stdout: &str) -> CommandOutput {

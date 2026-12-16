@@ -1,4 +1,4 @@
-# github-setup
+# github-harden
 
 Audit GitHub accounts, organisations, repositories, and forks against security standards.
 
@@ -7,13 +7,13 @@ Audit GitHub accounts, organisations, repositories, and forks against security s
 ### Homebrew (macOS and Linux)
 
 ```bash
-brew install DeiAsPie/tame-github-flow/github-setup
+brew install DeiAsPie/github-harden/github-harden
 ```
 
 ### mise
 
 ```bash
-mise use --global github:DeiAsPie/homebrew-tame-github-flow
+mise use --global github:DeiAsPie/homebrew-github-harden
 ```
 
 ## Development

@@ -201,7 +201,7 @@ impl LiveTransportBuilder {
         let mut builder = reqwest::Client::builder()
             .http2_adaptive_window(true)
             .pool_max_idle_per_host(self.max_concurrency)
-            .user_agent("github-setup-rs/0.1");
+            .user_agent("github-harden/0.1");
         if self.base_url.starts_with("http://127.0.0.1")
             || self.base_url.starts_with("http://localhost")
         {

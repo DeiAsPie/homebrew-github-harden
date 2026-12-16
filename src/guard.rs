@@ -303,7 +303,7 @@ pub(crate) async fn send_guard_with_email_confirm(
                 "title": "ci: add the privacy guard workflow",
                 "head": GUARD_BRANCH,
                 "base": base,
-                "body": "github-setup adds this workflow. It stops each pull request that has a commit with an author, committer or -by: trailer email that is not a noreply address, and each workflow that asks for all write permissions. It also fails a pull request that changes, deletes or renames this file.\n\nAfter the merge, run github-setup again: it then makes the two checks required."
+                "body": "github-harden adds this workflow. It stops each pull request that has a commit with an author, committer or -by: trailer email that is not a noreply address, and each workflow that asks for all write permissions. It also fails a pull request that changes, deletes or renames this file.\n\nAfter the merge, run github-harden again: it then makes the two checks required."
             })),
         )
         .await?;
