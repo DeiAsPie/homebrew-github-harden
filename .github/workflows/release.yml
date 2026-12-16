@@ -104,9 +104,7 @@ jobs:
           with open("Cargo.lock", encoding="utf-8") as fh:
               lock = fh.read()
           lock = re.sub(
-              r'(\[\[package\]\]
-name = "github-harden"
-version = ")[^"]*(")',
+              r'(\[\[package\]\]\nname = "github-harden"\nversion = ")[^"]*(")',
               rf'\g<1>{ver}\g<2>',
               lock,
               count=1,
