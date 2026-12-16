@@ -26,7 +26,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -76,7 +76,7 @@ jobs:
             target: x86_64-apple-darwin
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -84,34 +84,25 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Cache Cargo registry and build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           key: ${{ matrix.target }}
 
       - name: Stamp release version into Cargo.toml and Cargo.lock
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
         run: |
-          python3 - <<'PY'
-          import os, re
-          ver = os.environ["RELEASE_VERSION"]
-          with open("Cargo.toml", encoding="utf-8") as fh:
-              toml = fh.read()
-          toml = re.sub(r'^version = "[^"]*"', f'version = "{ver}"', toml, count=1, flags=re.MULTILINE)
-          with open("Cargo.toml", "w", encoding="utf-8") as fh:
-              fh.write(toml)
-
-          with open("Cargo.lock", encoding="utf-8") as fh:
-              lock = fh.read()
-          lock = re.sub(
-              r'(\[\[package\]\]\nname = "github-harden"\nversion = ")[^"]*(")',
-              rf'\g<1>{ver}\g<2>',
-              lock,
-              count=1,
-          )
-          with open("Cargo.lock", "w", encoding="utf-8") as fh:
-              fh.write(lock)
-          PY
+          set -euo pipefail
+          awk -v ver="$RELEASE_VERSION" '
+            !done && /^version = "/ { print "version = \"" ver "\""; done = 1; next }
+            { print }
+          ' Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml
+          awk -v ver="$RELEASE_VERSION" '
+            $0 == "name = \"github-harden\"" { in_pkg = 1 }
+            in_pkg && /^version = "/ { print "version = \"" ver "\""; in_pkg = 0; next }
+            { print }
+          ' Cargo.lock > Cargo.lock.tmp && mv Cargo.lock.tmp Cargo.lock
 
       - name: Run unit and integration tests
         if: matrix.os == 'ubuntu-latest' || (matrix.os == 'macos-latest' && matrix.target == 'aarch64-apple-darwin')
@@ -133,12 +124,12 @@ jobs:
           (cd dist && sha256sum "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256")
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45 # v2
         with:
           subject-path: dist/github-harden-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}.tar.gz
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist-${{ matrix.target }}
           path: dist/*
@@ -149,12 +140,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Download build artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: dist-*
           merge-multiple: true
@@ -183,84 +174,81 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           token: ${{ secrets.FORMULA_PR_TOKEN || github.token }}
 
       - name: Download build artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: dist-*
           merge-multiple: true
           path: dist
 
-      - name: Update Formula/github-harden.rb
-        env:
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          python3 - <<'PY'
-          import os, re
-          ver = os.environ["RELEASE_VERSION"]
-          tag = os.environ["RELEASE_TAG"]
-          def read_sha(target):
-              with open(f"dist/github-harden-{tag}-{target}.tar.gz.sha256", encoding="utf-8") as fh:
-                  return fh.read().split()[0]
-          shas = {
-              "aarch64-apple-darwin": read_sha("aarch64-apple-darwin"),
-              "x86_64-apple-darwin": read_sha("x86_64-apple-darwin"),
-              "aarch64-unknown-linux-gnu": read_sha("aarch64-unknown-linux-gnu"),
-              "x86_64-unknown-linux-gnu": read_sha("x86_64-unknown-linux-gnu"),
-          }
-          with open("Formula/github-harden.rb", encoding="utf-8") as fh:
-              formula = fh.read()
-          formula = re.sub(r'^  version "[^"]*"', f'  version "{ver}"', formula, count=1, flags=re.MULTILINE)
-          for target, digest in shas.items():
-              pattern = rf'(github-harden-v#\{{version\}}-{re.escape(target)}\.tar\.gz"\n\s+sha256 ")[0-9a-f]{{64}}(")'
-              formula = re.sub(pattern, rf'\g<1>{digest}\g<2>', formula, count=1)
-          with open("Formula/github-harden.rb", "w", encoding="utf-8") as fh:
-              fh.write(formula)
-          PY
-
-      - name: Commit via GraphQL (signed) and open pull request
+      - name: Update Formula and open signed PR
         env:
           GH_TOKEN: ${{ secrets.FORMULA_PR_TOKEN || github.token }}
           REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        shell: bash
         run: |
           set -euo pipefail
+          ver="$RELEASE_VERSION"
+          tag="$RELEASE_TAG"
+          sha_mac_arm=$(awk '{print $1}' "dist/github-harden-${tag}-aarch64-apple-darwin.tar.gz.sha256")
+          sha_mac_x64=$(awk '{print $1}' "dist/github-harden-${tag}-x86_64-apple-darwin.tar.gz.sha256")
+          sha_lin_arm=$(awk '{print $1}' "dist/github-harden-${tag}-aarch64-unknown-linux-gnu.tar.gz.sha256")
+          sha_lin_x64=$(awk '{print $1}' "dist/github-harden-${tag}-x86_64-unknown-linux-gnu.tar.gz.sha256")
+
+          awk \
+            -v ver="$ver" \
+            -v mac_arm="$sha_mac_arm" \
+            -v mac_x64="$sha_mac_x64" \
+            -v lin_arm="$sha_lin_arm" \
+            -v lin_x64="$sha_lin_x64" '
+            /^  version "/ { print "  version \"" ver "\""; next }
+            /aarch64-apple-darwin\.tar\.gz/ { cur = mac_arm }
+            /x86_64-apple-darwin\.tar\.gz/ { cur = mac_x64 }
+            /aarch64-unknown-linux-gnu\.tar\.gz/ { cur = lin_arm }
+            /x86_64-unknown-linux-gnu\.tar\.gz/ { cur = lin_x64 }
+            cur != "" && /^      sha256 "/ { print "      sha256 \"" cur "\""; cur = ""; next }
+            { print }
+          ' Formula/github-harden.rb > Formula/github-harden.rb.tmp
+          mv Formula/github-harden.rb.tmp Formula/github-harden.rb
+
           if git diff --quiet Formula/github-harden.rb; then
             echo "No formula changes to commit"
             exit 0
           fi
-          tag="${RELEASE_TAG}"
+
           branch="chore/homebrew-formula-${tag}"
           base_sha=$(git rev-parse HEAD)
           if ! gh api "repos/${REPO}/git/refs" -f ref="refs/heads/${branch}" -f sha="${base_sha}" >/dev/null 2>&1; then
             gh api -X PATCH "repos/${REPO}/git/refs/heads/${branch}" -f sha="${base_sha}" -F force=true >/dev/null
           fi
+
           b64=$(base64 -w 0 Formula/github-harden.rb)
           query='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }'
-          Q="$query" BRANCH="$branch" B64="$b64" BASE_SHA="$base_sha" python3 -c '
-          import json, os, subprocess
-          body = {
-              "query": os.environ["Q"],
-              "variables": {
-                  "input": {
-                      "branch": {
-                          "repositoryNameWithOwner": os.environ["REPO"],
-                          "branchName": os.environ["BRANCH"],
-                      },
-                      "message": {"headline": f"chore: update Homebrew formula for {os.environ['RELEASE_TAG']}"},
-                      "fileChanges": {
-                          "additions": [{"path": "Formula/github-harden.rb", "contents": os.environ["B64"]}]
-                      },
-                      "expectedHeadOid": os.environ["BASE_SHA"],
-                  }
-              },
-          }
-          subprocess.run(["gh", "api", "graphql", "--input", "-"], input=json.dumps(body), text=True, check=True)
-          '
+          jq -n \
+            --arg query "$query" \
+            --arg repo "$REPO" \
+            --arg branch "$branch" \
+            --arg headline "chore: update Homebrew formula for ${tag}" \
+            --arg b64 "$b64" \
+            --arg expected "$base_sha" \
+            '{
+              query: $query,
+              variables: {
+                input: {
+                  branch: { repositoryNameWithOwner: $repo, branchName: $branch },
+                  message: { headline: $headline },
+                  fileChanges: { additions: [{ path: "Formula/github-harden.rb", contents: $b64 }] },
+                  expectedHeadOid: $expected
+                }
+              }
+            }' | gh api graphql --input - >/dev/null
+
           gh pr create \
             --base main \
             --head "$branch" \
