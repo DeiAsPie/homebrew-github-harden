@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Map, Value};
 
 use crate::fetcher::{api_error_message, fetch_raw_repo_file, RawFileResult};
-use crate::plan_store::{PlanMethod, PlanRecord, PlanStore};
+use crate::plan_store::{PlanAction, PlanStore, PlannedAction};
 use crate::rulesets::{
     build_ruleset_body, diff_standard_shape, keep_wider_include,
     strict_required_status_checks_policy, CHECKS_RULESET,
@@ -151,19 +151,17 @@ fn remove_repo_guard_checks(
 
     if let Some(id) = found.get("id").and_then(Value::as_u64) {
         let names = existing_names.join(", ");
-        store.add(PlanRecord {
-            priority: 12,
-            own: 12,
-            method: PlanMethod::Http(Method::Put),
-            path: format!("repos/{repo}/rulesets/{id}"),
-            body: Some(body),
+        store.add_action(PlannedAction {
+            action: PlanAction::RemoveGuardChecks {
+                ruleset_id: id,
+                body,
+            },
+            repo: repo.to_string(),
             text: format!(
                 "ruleset {CHECKS_RULESET}: remove the required checks {names}{none_suffix}: {GUARD_PATH} {why}"
             ),
-            repo: repo.to_string(),
             undo: None,
             why: Some(format!("{GUARD_PATH} {why}")),
-            unblocks: false,
         });
         return true;
     }
@@ -397,17 +395,17 @@ pub async fn plan_repo_checks(
                                     ),
                                 );
                             } else {
-                                store.add(PlanRecord {
-                                    priority: 11,
-                                    own: 11,
-                                    method: PlanMethod::Guard,
-                                    path: format!("repos/{repo}/contents/{GUARD_PATH}"),
-                                    body: Some(Value::String(branch.clone())),
-                                    text: format!("privacy guard: add {GUARD_PATH} with a pull request"),
+                                store.add_action(PlannedAction {
+                                    action: PlanAction::PrivacyGuard {
+                                        base_branch: branch.clone(),
+                                        workflow_path: GUARD_PATH.to_string(),
+                                        branch_name: GUARD_BRANCH.to_string(),
+                                        workflow_content: GUARD_WORKFLOW.to_string(),
+                                    },
                                     repo: repo.to_string(),
+                                    text: format!("privacy guard: add {GUARD_PATH} with a pull request"),
                                     undo: None,
                                     why: None,
-                                    unblocks: false,
                                 });
                             }
                         }
@@ -554,17 +552,16 @@ pub async fn plan_repo_checks(
     );
 
     let Some(existing) = found else {
-        store.add(PlanRecord {
-            priority: 3,
-            own: 3,
-            method: PlanMethod::Http(Method::Post),
-            path: format!("repos/{repo}/rulesets"),
-            body: Some(body),
-            text: format!("create ruleset {CHECKS_RULESET}: require {names_str}{from}"),
+        store.add_action(PlannedAction {
+            action: PlanAction::RequireStatusChecks {
+                method: Method::Post,
+                path: format!("repos/{repo}/rulesets"),
+                body,
+            },
             repo: repo.to_string(),
+            text: format!("create ruleset {CHECKS_RULESET}: require {names_str}{from}"),
             undo: None,
             why: None,
-            unblocks: false,
         });
         return Ok(());
     };
@@ -572,17 +569,16 @@ pub async fn plan_repo_checks(
     if let Some(diff) = diff_checks_ruleset(existing, &body) {
         if let Some(id) = existing.get("id").and_then(Value::as_u64) {
             let put_body = keep_wider_include(existing, body);
-            store.add(PlanRecord {
-                priority: 3,
-                own: 3,
-                method: PlanMethod::Http(Method::Put),
-                path: format!("repos/{repo}/rulesets/{id}"),
-                body: Some(put_body),
-                text: format!("update ruleset {CHECKS_RULESET} (id {id}): {diff}"),
+            store.add_action(PlannedAction {
+                action: PlanAction::RequireStatusChecks {
+                    method: Method::Put,
+                    path: format!("repos/{repo}/rulesets/{id}"),
+                    body: put_body,
+                },
                 repo: repo.to_string(),
+                text: format!("update ruleset {CHECKS_RULESET} (id {id}): {diff}"),
                 undo: None,
                 why: None,
-                unblocks: false,
             });
         }
     }

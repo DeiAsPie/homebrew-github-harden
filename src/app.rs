@@ -13,9 +13,9 @@ use crate::auth::{resolve_account_token, AuthError};
 use crate::cli::{CommandMode, USAGE_TEXT};
 use crate::fetcher::api_error_message;
 use crate::inspector::{
-    format_audit_output, plan_workflow_token_record, AuditResult, InspectorConfig, RepoInspector,
+    format_audit_output, plan_workflow_token_action, AuditResult, InspectorConfig, RepoInspector,
 };
-use crate::plan_store::{ApplyMode, PlanMethod, PlanRecord, PlanStore};
+use crate::plan_store::{ApplyMode, PlanAction, PlanStore, PlannedAction};
 use crate::rulesets::plan_org_rulesets;
 use crate::transport::{ApiRequest, Method, Transport, TransportError};
 
@@ -186,20 +186,20 @@ pub async fn inspect_org(
     }
 
     if !patch_obj.is_empty() {
-        store.add(PlanRecord {
-            priority: 9,
-            own: 0,
-            method: PlanMethod::Http(Method::Patch),
-            path: format!("orgs/{org}"),
-            body: Some(Value::Object(patch_obj)),
-            text: format!("organisation settings: {}", diffs.join(", ")),
+        store.add_action(PlannedAction {
+            action: PlanAction::LowRiskHttp {
+                method: Method::Patch,
+                path: format!("orgs/{org}"),
+                body: Some(Value::Object(patch_obj)),
+                priority: 9,
+            },
             repo: org.to_string(),
+            text: format!("organisation settings: {}", diffs.join(", ")),
             undo: Some(format!("gh api --method PATCH orgs/{org}{undo_fields}")),
             why: Some(
                 "Wide default access, private forks and public repositories let a member leak or expose code."
                     .to_string(),
             ),
-            unblocks: false,
         });
     }
 
@@ -251,7 +251,7 @@ async fn plan_org_workflow_token(
     let Ok(val) = resp.json::<Value>() else {
         return Ok(());
     };
-    if let Some(rec) = plan_workflow_token_record(
+    if let Some(action) = plan_workflow_token_action(
         org,
         path,
         &val,
@@ -262,7 +262,7 @@ async fn plan_org_workflow_token(
                 .to_string(),
         ),
     ) {
-        store.add(rec);
+        store.add_action(action);
     }
     Ok(())
 }
@@ -372,19 +372,19 @@ async fn plan_security_default(
         .and_then(Value::as_str)
         .unwrap_or("GitHub recommended");
 
-    store.add(PlanRecord {
-        priority: 10,
-        own: 0,
-        method: PlanMethod::Http(Method::Put),
-        path: format!("orgs/{org}/code-security/configurations/{id}/defaults"),
-        body: Some(json!({ "default_for_new_repos": "all" })),
-        text: format!("default security configuration for new repositories: {name} (id {id})"),
+    store.add_action(PlannedAction {
+        action: PlanAction::LowRiskHttp {
+            method: Method::Put,
+            path: format!("orgs/{org}/code-security/configurations/{id}/defaults"),
+            body: Some(json!({ "default_for_new_repos": "all" })),
+            priority: 10,
+        },
         repo: org.to_string(),
+        text: format!("default security configuration for new repositories: {name} (id {id})"),
         undo: Some(format!(
             "gh api --method PUT orgs/{org}/code-security/configurations/{id}/defaults --field default_for_new_repos=none"
         )),
         why: Some("A new repository then starts with its security features on, not off.".to_string()),
-        unblocks: false,
     });
     Ok(())
 }
@@ -508,19 +508,19 @@ pub async fn inspect_fork(
         .count();
 
     if updates_enabled {
-        store.add(PlanRecord {
-            priority: 0,
-            own: 0,
-            method: PlanMethod::Http(Method::Delete),
-            path: format!("repos/{full_name}/automated-security-fixes"),
-            body: None,
-            text: "Dependabot security updates -> off".to_string(),
+        store.add_action(PlannedAction {
+            action: PlanAction::LowRiskHttp {
+                method: Method::Delete,
+                path: format!("repos/{full_name}/automated-security-fixes"),
+                body: None,
+                priority: 0,
+            },
             repo: full_name.to_string(),
+            text: "Dependabot security updates -> off".to_string(),
             undo: Some(format!(
                 "gh api --method PUT repos/{full_name}/automated-security-fixes"
             )),
             why: Some("A fork gets security pull requests that nobody reads.".to_string()),
-            unblocks: false,
         });
     }
 
@@ -535,21 +535,17 @@ pub async fn inspect_fork(
                 undo.push_str(&format!(" --field {key}={s}"));
             }
         }
-        let own = if runs_count == 0 { 0 } else { 1 };
-        store.add(PlanRecord {
-            priority: 0,
-            own,
-            method: PlanMethod::Http(Method::Put),
-            path: format!("repos/{full_name}/actions/permissions"),
-            body: Some(json!({ "enabled": false })),
-            text: format!("Actions -> off (pull_request runs since {since}: {runs_count})"),
+        store.add_action(PlannedAction {
+            action: PlanAction::DisableActions {
+                runs_count: usize::try_from(runs_count).unwrap_or(usize::MAX),
+            },
             repo: full_name.to_string(),
+            text: format!("Actions -> off (pull_request runs since {since}: {runs_count})"),
             undo: Some(undo),
             why: Some(
                 "A fork that runs workflows spends minutes and holds a token for no gain."
                     .to_string(),
             ),
-            unblocks: false,
         });
     }
 

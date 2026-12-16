@@ -248,6 +248,12 @@ pub enum PlanAction {
         body: Option<Value>,
         priority: u32,
     },
+    OwnHttp {
+        method: Method,
+        path: String,
+        body: Option<Value>,
+        priority: u32,
+    },
 }
 
 impl PlanAction {
@@ -260,7 +266,8 @@ impl PlanAction {
             | Self::RequireStatusChecks { .. }
             | Self::UpdateProductionEnvironment { .. }
             | Self::PrivacyGuard { .. }
-            | Self::RemoveGuardChecks { .. } => true,
+            | Self::RemoveGuardChecks { .. }
+            | Self::OwnHttp { .. } => true,
         }
     }
 
@@ -274,7 +281,7 @@ impl PlanAction {
             Self::MergeSettings(_) => 10,
             Self::PrivacyGuard { .. } => 11,
             Self::RemoveGuardChecks { .. } => 12,
-            Self::LowRiskHttp { priority, .. } => *priority,
+            Self::LowRiskHttp { priority, .. } | Self::OwnHttp { priority, .. } => *priority,
         }
     }
 
@@ -294,7 +301,8 @@ impl PlanAction {
         let is_org = match self {
             Self::LegacyRuleset { path, .. }
             | Self::ProtectDefaultBranch { path, .. }
-            | Self::LowRiskHttp { path, .. } => path.starts_with("orgs/"),
+            | Self::LowRiskHttp { path, .. }
+            | Self::OwnHttp { path, .. } => path.starts_with("orgs/"),
             _ => false,
         };
         let name = if repo_count > 1 && !is_org {
@@ -331,7 +339,9 @@ impl PlanAction {
             Self::RemoveGuardChecks { .. } => {
                 format!("Remove the guard checks from the required checks of {name}?")
             }
-            Self::MergeSettings(_) | Self::LowRiskHttp { .. } => {
+            Self::MergeSettings(_)
+            | Self::LowRiskHttp { .. }
+            | Self::OwnHttp { .. } => {
                 format!("Apply change for {name}?")
             }
         }
@@ -385,6 +395,9 @@ impl PlanAction {
             ),
             Self::LowRiskHttp {
                 method, path, body, ..
+            }
+            | Self::OwnHttp {
+                method, path, body, ..
             } => (PlanMethod::Http(*method), path.clone(), body.clone()),
         };
 
@@ -397,6 +410,7 @@ impl PlanAction {
             Self::UpdateProductionEnvironment { .. } => 7,
             Self::PrivacyGuard { .. } => 11,
             Self::RemoveGuardChecks { .. } => 12,
+            Self::OwnHttp { priority, .. } => u8::try_from(*priority).unwrap_or(1),
         };
 
         PlanRecord {

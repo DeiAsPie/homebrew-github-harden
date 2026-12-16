@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use crate::fetcher::api_error_message;
-use crate::plan_store::{PlanMethod, PlanRecord, PlanStore};
+use crate::plan_store::{PlanAction, PlanStore, PlannedAction};
 use crate::transport::{ApiRequest, Method, Transport, TransportError};
 
 pub const STANDARD_RULESETS: [&str; 3] = [
@@ -448,17 +448,17 @@ fn plan_standard_rulesets(
             } else {
                 format!(" ({create_enforcement})")
             };
-            store.add(PlanRecord {
-                priority: 0,
-                own: 0,
-                method: PlanMethod::Http(Method::Post),
-                path: format!("{base_path}/rulesets"),
-                body: Some(create_body),
-                text: format!("create {label}ruleset {name}{suffix}"),
+            store.add_action(PlannedAction {
+                action: PlanAction::LowRiskHttp {
+                    method: Method::Post,
+                    path: format!("{base_path}/rulesets"),
+                    body: Some(create_body),
+                    priority: 0,
+                },
                 repo: owner.to_string(),
+                text: format!("create {label}ruleset {name}{suffix}"),
                 undo: None,
                 why: None,
-                unblocks: false,
             });
             continue;
         };
@@ -466,17 +466,17 @@ fn plan_standard_rulesets(
         if let Some(diff) = diff_standard_shape(existing, &active_body) {
             if let Some(id) = existing.get("id").and_then(Value::as_u64) {
                 let put_body = keep_wider_include(existing, active_body);
-                store.add(PlanRecord {
-                    priority: 0,
-                    own: 0,
-                    method: PlanMethod::Http(Method::Put),
-                    path: format!("{base_path}/rulesets/{id}"),
-                    body: Some(put_body),
-                    text: format!("update {label}ruleset {name} (id {id}): {diff}"),
+                store.add_action(PlannedAction {
+                    action: PlanAction::LowRiskHttp {
+                        method: Method::Put,
+                        path: format!("{base_path}/rulesets/{id}"),
+                        body: Some(put_body),
+                        priority: 0,
+                    },
                     repo: owner.to_string(),
+                    text: format!("update {label}ruleset {name} (id {id}): {diff}"),
                     undo: None,
                     why: None,
-                    unblocks: false,
                 });
             }
         }
@@ -643,22 +643,22 @@ pub async fn plan_repo_rulesets(
                     "this plan gives no rulesets on this private repository (GitHub Pro or a public repository is necessary)",
                 );
             } else if msg == "Not Found" && classic_err_msg == "Branch not protected" {
-                store.add(PlanRecord {
-                    priority: 2,
-                    own: 2,
-                    method: PlanMethod::Http(Method::Put),
-                    path: format!("{base_path}/branches/{branch}/protection"),
-                    body: Some(classic_protection_json(
-                        ctx.approvals,
-                        ctx.require_codeowner_review,
-                    )),
+                store.add_action(PlannedAction {
+                    action: PlanAction::ProtectDefaultBranch {
+                        method: Method::Put,
+                        path: format!("{base_path}/branches/{branch}/protection"),
+                        body: classic_protection_json(
+                            ctx.approvals,
+                            ctx.require_codeowner_review,
+                        ),
+                        unblocks: false,
+                    },
+                    repo: owner.to_string(),
                     text: format!(
                         "classic protection on {branch} (rulesets are not available): pull request, no force push, no deletion"
                     ),
-                    repo: owner.to_string(),
                     undo: None,
                     why: None,
-                    unblocks: false,
                 });
             } else if msg == "Not Found" && classic_present {
                 if let Some(ref protection) = classic_json {
@@ -758,24 +758,24 @@ pub async fn plan_repo_rulesets(
         }) {
             add_pr = true;
         } else {
-            store.add(PlanRecord {
-                priority: 2,
-                own: 2,
-                method: PlanMethod::Http(Method::Post),
-                path: format!("{base_path}/rulesets"),
-                body: Some(build_ruleset_body(
-                    PR_RULESET,
-                    None,
-                    "active",
-                    None,
-                    ctx.approvals,
-                    ctx.require_codeowner_review,
-                )),
-                text: format!("create ruleset \"{PR_RULESET}\": direct pushes to {branch} stop"),
+            store.add_action(PlannedAction {
+                action: PlanAction::ProtectDefaultBranch {
+                    method: Method::Post,
+                    path: format!("{base_path}/rulesets"),
+                    body: build_ruleset_body(
+                        PR_RULESET,
+                        None,
+                        "active",
+                        None,
+                        ctx.approvals,
+                        ctx.require_codeowner_review,
+                    ),
+                    unblocks: false,
+                },
                 repo: owner.to_string(),
+                text: format!("create ruleset \"{PR_RULESET}\": direct pushes to {branch} stop"),
                 undo: None,
                 why: None,
-                unblocks: false,
             });
         }
     }
@@ -817,18 +817,27 @@ pub async fn plan_repo_rulesets(
                 blocked_by = Some(format!("organisation ruleset \"{name}\""));
             }
         } else {
-            let own: u8 = if add_pr && name == PR_RULESET { 2 } else { 1 };
-            store.add(PlanRecord {
-                priority: u32::from(own),
-                own,
-                method: PlanMethod::Http(Method::Put),
-                path: format!("{base_path}/rulesets/{id}"),
-                body: Some(assessment.body),
-                text: format!("ruleset \"{name}\" (id {id}): {}", assessment.why),
+            let path = format!("{base_path}/rulesets/{id}");
+            let action = if add_pr && name == PR_RULESET {
+                PlanAction::ProtectDefaultBranch {
+                    method: Method::Put,
+                    path,
+                    body: assessment.body,
+                    unblocks: assessment.conflict,
+                }
+            } else {
+                PlanAction::LegacyRuleset {
+                    path,
+                    body: assessment.body,
+                    unblocks: assessment.conflict,
+                }
+            };
+            store.add_action(PlannedAction {
+                action,
                 repo: owner.to_string(),
+                text: format!("ruleset \"{name}\" (id {id}): {}", assessment.why),
                 undo: None,
                 why: None,
-                unblocks: assessment.conflict,
             });
         }
     }

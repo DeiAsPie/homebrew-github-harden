@@ -9,7 +9,7 @@ use tokio::sync::Semaphore;
 
 use crate::checks::{plan_repo_checks, ChecksContext};
 use crate::fetcher::{api_error_message, fetch_repo_files, FetchedRepoFiles};
-use crate::plan_store::{MergeSettings, PlanMethod, PlanRecord, PlanStore};
+use crate::plan_store::{MergeSettings, PlanAction, PlanStore, PlannedAction};
 use crate::rulesets::{plan_repo_rulesets, RulesetContext};
 use crate::transport::{ApiRequest, ApiResponse, CommandOutput, Method, Transport, TransportError};
 
@@ -103,8 +103,8 @@ struct RepoOutcome {
 }
 
 impl RepoOutcome {
-    fn add_record(&mut self, record: PlanRecord) {
-        self.store.add(record);
+    fn add_action(&mut self, planned: PlannedAction) {
+        self.store.add_action(planned);
     }
 
     fn add_report(&mut self, msg: impl Into<String>) {
@@ -269,17 +269,17 @@ async fn inspect_single_repo(
             .and_then(Value::as_str)
             != Some("enabled")
     {
-        outcome.add_record(PlanRecord {
-            priority: 0,
-            own: 0,
-            method: PlanMethod::Http(Method::Patch),
-            path: format!("repos/{full_name}"),
-            body: Some(push_protection_body()),
-            text: "secret scanning push protection -> enabled".to_string(),
+        outcome.add_action(PlannedAction {
+            action: PlanAction::LowRiskHttp {
+                method: Method::Patch,
+                path: format!("repos/{full_name}"),
+                body: Some(push_protection_body()),
+                priority: 0,
+            },
             repo: full_name.to_string(),
+            text: "secret scanning push protection -> enabled".to_string(),
             undo: None,
             why: None,
-            unblocks: false,
         });
     }
 
@@ -513,20 +513,20 @@ fn apply_actions_permissions(full_name: &str, resp: &ApiResponse, outcome: &mut 
         if let Some(allowed) = val.get("allowed_actions") {
             body["allowed_actions"] = allowed.clone();
         }
-        outcome.add_record(PlanRecord {
-            priority: 4,
-            own: 1,
-            method: PlanMethod::Http(Method::Put),
-            path: format!("repos/{full_name}/actions/permissions"),
-            body: Some(body),
+        outcome.add_action(PlannedAction {
+            action: PlanAction::OwnHttp {
+                method: Method::Put,
+                path: format!("repos/{full_name}/actions/permissions"),
+                body: Some(body),
+                priority: 4,
+            },
+            repo: full_name.to_string(),
             text: "Actions: require full commit SHA pins (sha_pinning_required false -> true)"
                 .to_string(),
-            repo: full_name.to_string(),
             undo: Some(format!(
                 "gh api --method PUT repos/{full_name}/actions/permissions --field enabled=true --field sha_pinning_required=false"
             )),
             why: None,
-            unblocks: false,
         });
     }
 }
@@ -557,14 +557,14 @@ pub fn push_protection_body() -> Value {
     })
 }
 
-pub(crate) fn plan_workflow_token_record(
+pub(crate) fn plan_workflow_token_action(
     target: &str,
     path: String,
     val: &Value,
     priority: u32,
     default_perm_fallback: &str,
     why: Option<String>,
-) -> Option<PlanRecord> {
+) -> Option<PlannedAction> {
     let want = serde_json::to_value(WorkflowPermissions::default()).expect("WorkflowPermissions");
     let mut diffs = Vec::new();
     if let Some(obj) = want.as_object() {
@@ -589,19 +589,19 @@ pub(crate) fn plan_workflow_token_record(
         .get("can_approve_pull_request_reviews")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    Some(PlanRecord {
-        priority,
-        own: 0,
-        method: PlanMethod::Http(Method::Put),
-        path: path.clone(),
-        body: Some(want),
-        text: format!("workflow token: {}", diffs.join(", ")),
+    Some(PlannedAction {
+        action: PlanAction::LowRiskHttp {
+            method: Method::Put,
+            path: path.clone(),
+            body: Some(want),
+            priority,
+        },
         repo: target.to_string(),
+        text: format!("workflow token: {}", diffs.join(", ")),
         undo: Some(format!(
             "gh api --method PUT {path} --field default_workflow_permissions={cur_perm} --field can_approve_pull_request_reviews={cur_approve}"
         )),
         why,
-        unblocks: false,
     })
 }
 
@@ -616,7 +616,7 @@ fn apply_workflow_token(full_name: &str, resp: &ApiResponse, outcome: &mut RepoO
     let Ok(val) = resp.json::<Value>() else {
         return;
     };
-    if let Some(rec) = plan_workflow_token_record(
+    if let Some(action) = plan_workflow_token_action(
         full_name,
         format!("repos/{full_name}/actions/permissions/workflow"),
         &val,
@@ -624,7 +624,7 @@ fn apply_workflow_token(full_name: &str, resp: &ApiResponse, outcome: &mut RepoO
         "read",
         None,
     ) {
-        outcome.add_record(rec);
+        outcome.add_action(action);
     }
 }
 
@@ -667,17 +667,17 @@ fn apply_fork_approval(
                     .collect::<String>()
             })
             .unwrap_or_default();
-        outcome.add_record(PlanRecord {
-            priority: 0,
-            own: 0,
-            method: PlanMethod::Http(Method::Put),
-            path: path.to_string(),
-            body: Some(want),
-            text: "workflows from fork pull requests (private repository): never run".to_string(),
+        outcome.add_action(PlannedAction {
+            action: PlanAction::LowRiskHttp {
+                method: Method::Put,
+                path: path.to_string(),
+                body: Some(want),
+                priority: 0,
+            },
             repo: full_name.to_string(),
+            text: "workflows from fork pull requests (private repository): never run".to_string(),
             undo: Some(format!("gh api --method PUT {path}{fields}")),
             why: None,
-            unblocks: false,
         });
     } else {
         let cur = val
@@ -687,21 +687,21 @@ fn apply_fork_approval(
         if cur == "all_external_contributors" {
             return;
         }
-        outcome.add_record(PlanRecord {
-            priority: 0,
-            own: 0,
-            method: PlanMethod::Http(Method::Put),
-            path: path.to_string(),
-            body: Some(json!({ "approval_policy": "all_external_contributors" })),
+        outcome.add_action(PlannedAction {
+            action: PlanAction::LowRiskHttp {
+                method: Method::Put,
+                path: path.to_string(),
+                body: Some(json!({ "approval_policy": "all_external_contributors" })),
+                priority: 0,
+            },
+            repo: full_name.to_string(),
             text: format!(
                 "workflows from fork pull requests: approval {cur} -> all_external_contributors"
             ),
-            repo: full_name.to_string(),
             undo: Some(format!(
                 "gh api --method PUT {path} --field approval_policy={cur}"
             )),
             why: None,
-            unblocks: false,
         });
     }
 }
@@ -896,34 +896,32 @@ async fn apply_environments(
                     "custom_branch_policies": true
                 }
             });
-            outcome.add_record(PlanRecord {
-                priority: 7,
-                own: 7,
-                method: PlanMethod::Http(Method::Put),
-                path: path.clone(),
-                body: Some(body),
+            outcome.add_action(PlannedAction {
+                action: PlanAction::UpdateProductionEnvironment {
+                    method: Method::Put,
+                    path: path.clone(),
+                    body,
+                },
+                repo: full_name.to_string(),
                 text: format!(
                     "environment {name}: reviewers, prevent_self_review {prevent}, admins cannot bypass, branch policy"
                 ),
-                repo: full_name.to_string(),
                 undo: None,
                 why: None,
-                unblocks: false,
             });
         }
 
         if !policies.iter().any(|p| p == default_branch) {
-            outcome.add_record(PlanRecord {
-                priority: 7,
-                own: 7,
-                method: PlanMethod::Http(Method::Post),
-                path: format!("{path}/deployment-branch-policies"),
-                body: Some(json!({ "name": default_branch, "type": "branch" })),
-                text: format!("environment {name}: deploy only from {default_branch}"),
+            outcome.add_action(PlannedAction {
+                action: PlanAction::UpdateProductionEnvironment {
+                    method: Method::Post,
+                    path: format!("{path}/deployment-branch-policies"),
+                    body: json!({ "name": default_branch, "type": "branch" }),
+                },
                 repo: full_name.to_string(),
+                text: format!("environment {name}: deploy only from {default_branch}"),
                 undo: None,
                 why: None,
-                unblocks: false,
             });
         }
 
@@ -958,7 +956,7 @@ struct EnabledToggleSpec<'a> {
     setting_label: &'a str,
     endpoint: &'a str,
     priority: u32,
-    own: u8,
+    is_own: bool,
     text: &'a str,
     undo_suffix: &'a str,
 }
@@ -967,7 +965,7 @@ const IMMUTABLE_RELEASES_SPEC: EnabledToggleSpec<'_> = EnabledToggleSpec {
     setting_label: "release immutability",
     endpoint: "immutable-releases",
     priority: 5,
-    own: 1,
+    is_own: true,
     text: "Releases: enable release immutability",
     undo_suffix: " # a release published meanwhile stays locked",
 };
@@ -976,7 +974,7 @@ const AUTOMATED_SECURITY_FIXES_SPEC: EnabledToggleSpec<'_> = EnabledToggleSpec {
     setting_label: "Dependabot security updates",
     endpoint: "automated-security-fixes",
     priority: 0,
-    own: 0,
+    is_own: false,
     text: "Dependabot security updates: enable",
     undo_suffix: "",
 };
@@ -985,7 +983,7 @@ const PVR_SPEC: EnabledToggleSpec<'_> = EnabledToggleSpec {
     setting_label: "private vulnerability reporting",
     endpoint: "private-vulnerability-reporting",
     priority: 0,
-    own: 0,
+    is_own: false,
     text: "Private vulnerability reporting: enable",
     undo_suffix: "",
 };
@@ -1010,20 +1008,31 @@ fn apply_enabled_toggle(
         .and_then(|v| v.get("enabled").and_then(Value::as_bool))
         != Some(true)
     {
-        outcome.add_record(PlanRecord {
-            priority: spec.priority,
-            own: spec.own,
-            method: PlanMethod::Http(Method::Put),
-            path: format!("repos/{full_name}/{}", spec.endpoint),
-            body: None,
-            text: spec.text.to_string(),
+        let path = format!("repos/{full_name}/{}", spec.endpoint);
+        let action = if spec.is_own {
+            PlanAction::OwnHttp {
+                method: Method::Put,
+                path,
+                body: None,
+                priority: spec.priority,
+            }
+        } else {
+            PlanAction::LowRiskHttp {
+                method: Method::Put,
+                path,
+                body: None,
+                priority: spec.priority,
+            }
+        };
+        outcome.add_action(PlannedAction {
+            action,
             repo: full_name.to_string(),
+            text: spec.text.to_string(),
             undo: Some(format!(
                 "gh api --method DELETE repos/{full_name}/{}{}",
                 spec.endpoint, spec.undo_suffix
             )),
             why: None,
-            unblocks: false,
         });
     }
 }
@@ -1033,19 +1042,19 @@ fn apply_vulnerability_alerts(full_name: &str, resp: &ApiResponse, outcome: &mut
         return;
     }
     if resp.status == 404 {
-        outcome.add_record(PlanRecord {
-            priority: 0,
-            own: 0,
-            method: PlanMethod::Http(Method::Put),
-            path: format!("repos/{full_name}/vulnerability-alerts"),
-            body: None,
-            text: "Dependabot alerts: enable".to_string(),
+        outcome.add_action(PlannedAction {
+            action: PlanAction::LowRiskHttp {
+                method: Method::Put,
+                path: format!("repos/{full_name}/vulnerability-alerts"),
+                body: None,
+                priority: 0,
+            },
             repo: full_name.to_string(),
+            text: "Dependabot alerts: enable".to_string(),
             undo: Some(format!(
                 "gh api --method DELETE repos/{full_name}/vulnerability-alerts"
             )),
             why: None,
-            unblocks: false,
         });
     } else {
         let msg = api_error_message(resp.status, &resp.body);
@@ -1068,19 +1077,19 @@ fn apply_code_scanning(full_name: &str, resp: &ApiResponse, outcome: &mut RepoOu
         .and_then(Value::as_array)
         .is_some_and(|l| !l.is_empty());
     if state == Some("not-configured") && has_langs {
-        outcome.add_record(PlanRecord {
-            priority: 6,
-            own: 1,
-            method: PlanMethod::Http(Method::Patch),
-            path: format!("repos/{full_name}/code-scanning/default-setup"),
-            body: Some(json!({ "state": "configured" })),
-            text: "Code scanning: enable CodeQL default setup".to_string(),
+        outcome.add_action(PlannedAction {
+            action: PlanAction::OwnHttp {
+                method: Method::Patch,
+                path: format!("repos/{full_name}/code-scanning/default-setup"),
+                body: Some(json!({ "state": "configured" })),
+                priority: 6,
+            },
             repo: full_name.to_string(),
+            text: "Code scanning: enable CodeQL default setup".to_string(),
             undo: Some(format!(
                 "gh api --method PATCH repos/{full_name}/code-scanning/default-setup --field state=not-configured"
             )),
             why: None,
-            unblocks: false,
         });
     }
 }
@@ -1166,7 +1175,7 @@ pub fn format_audit_output(result: &AuditResult, details: bool) -> String {
     if details {
         let mut n = 0usize;
         for repo in &result.scanned_repos {
-            let repo_records: Vec<&PlanRecord> = result
+            let repo_records: Vec<_> = result
                 .store
                 .records()
                 .iter()
