@@ -73,3 +73,20 @@ github-harden forks           # audit forked repositories
 ```bash
 mise run check
 ```
+
+### Automated Release PRs (GitHub App Setup)
+
+The `update-formula` job in [`.github/workflows/release.yml`](.github/workflows/release.yml) mints a short-lived installation token through `actions/create-github-app-token` when `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` are set. Using a GitHub App token lets automated formula pull requests trigger both `CI` and `privacy-guard` checks, and makes `createCommitOnBranch` commits use the App bot noreply author (`<id>+<slug>[bot]@users.noreply.github.com`) and `noreply@github.com` committer.
+
+One-time setup for repository maintainers:
+
+1. Create a GitHub App with these repository permissions:
+   - **Contents:** Read and write
+   - **Pull requests:** Read and write
+2. Generate a private key (`.pem`) for the App.
+3. Install the App on `DeiAsPie/homebrew-github-harden`.
+4. In repository **Settings -> Secrets and variables -> Actions**:
+   - Add repository variable `RELEASE_APP_ID` with the App ID.
+   - Add repository secret `RELEASE_APP_PRIVATE_KEY` with the `.pem` private key contents.
+
+When `RELEASE_APP_ID` or `RELEASE_APP_PRIVATE_KEY` is not set, the job falls back to `github.token`.
