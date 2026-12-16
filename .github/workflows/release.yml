@@ -88,11 +88,32 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      - name: Stamp release version into Cargo.toml for binary metadata
-        shell: bash
+      - name: Stamp release version into Cargo.toml and Cargo.lock
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          sed -i.bak '0,/^version = "[^"]*"/s//version = "${{ needs.prepare.outputs.version }}"/' Cargo.toml
-          rm -f Cargo.toml.bak
+          python3 - <<'PY'
+          import os, re
+          ver = os.environ["RELEASE_VERSION"]
+          with open("Cargo.toml", encoding="utf-8") as fh:
+              toml = fh.read()
+          toml = re.sub(r'^version = "[^"]*"', f'version = "{ver}"', toml, count=1, flags=re.MULTILINE)
+          with open("Cargo.toml", "w", encoding="utf-8") as fh:
+              fh.write(toml)
+
+          with open("Cargo.lock", encoding="utf-8") as fh:
+              lock = fh.read()
+          lock = re.sub(
+              r'(\[\[package\]\]
+name = "github-harden"
+version = ")[^"]*(")',
+              rf'\g<1>{ver}\g<2>',
+              lock,
+              count=1,
+          )
+          with open("Cargo.lock", "w", encoding="utf-8") as fh:
+              fh.write(lock)
+          PY
 
       - name: Run unit and integration tests
         if: matrix.os == 'ubuntu-latest' || (matrix.os == 'macos-latest' && matrix.target == 'aarch64-apple-darwin')
