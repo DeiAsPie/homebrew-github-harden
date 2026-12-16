@@ -1,21 +1,427 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
-use crate::policy::MergeSettings;
+use crate::fetcher::{api_error_message, fetch_raw_repo_file, RawFileResult};
 use crate::transport::{ApiRequest, Method, Transport, TransportError};
 
-/// Write operation kind for a planned change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PlanMethod {
-    Http(Method),
-    Guard,
+pub const GUARD_PATH: &str = ".github/workflows/privacy-guard.yml";
+pub const GUARD_BRANCH: &str = "github-harden/privacy-guard";
+pub const GUARD_WORKFLOW: &str = r#"# Written by github-harden. Do not edit: github-harden compares this text.
+# pull_request_target takes this workflow from the base branch, so a pull request cannot change its own check.
+# No checkout and no action: the jobs only read the pull request through the API. Nothing from it runs.
+name: privacy-guard
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  guard-noreply-email:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Each commit uses noreply emails
+        shell: bash
+        run: |
+          set -euo pipefail
+          pull=$(gh api "repos/$REPO/pulls/$PR" --jq '"\(.commits) \(.head.sha)"')
+          read -r total head <<<"$pull"
+          if [[ "$head" != "$HEAD_SHA" ]]; then
+            echo "::error::the head of the pull request moved: the run of the new head checks it"
+            exit 1
+          fi
+          # The log of a public repository is public: print short commit IDs only, never an address.
+          rows=$(gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" --jq '
+            def ok: (. // "" | ascii_downcase) | endswith("@users.noreply.github.com") or . == "noreply@github.com";
+            def trailers_ok: [(.commit.message // "") | ascii_downcase | split("\n")[] | select(test("^[ \\t]*[a-z0-9-]+-by:"))
+              | scan("[^ \\t\\r<>(),;:\"]+@[^ \\t\\r<>(),;:\"]+") | sub("\\.+$"; "") | select(test("^[^@]+@[^@]+\\.[^@]+$"))]
+              | all(test("@users\\.noreply\\.github\\.com$|^(noreply|no-reply)@|^support@github\\.com$"));
+            .[] | "\(.sha[0:12]) \((.commit.author.email | ok) and (.commit.committer.email | ok) and trailers_ok)"')
+          count=$(grep -c . <<<"$rows" || true)
+          if [[ "$count" != "$total" ]]; then
+            echo "::error::read $count of $total commits (the API stops at 250): split the pull request"
+            exit 1
+          fi
+          bad=$(awk '$2 != "true" {print $1}' <<<"$rows")
+          if [[ -n "$bad" ]]; then
+            echo "::error::an author, committer or -by: trailer email is not a noreply address, in these commits:"
+            echo "$bad"
+            echo "Set your email to the noreply address on https://github.com/settings/emails, or remove the address from"
+            echo "the trailer line, then make the commits again."
+            exit 1
+          fi
+          echo "$total commit(s) use noreply addresses"
+
+  guard-no-write-all:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: The guard stays, and no workflow asks for all write permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Without this file no check runs: a pull request must not change, delete or rename it.
+          guard=.github/workflows/privacy-guard.yml
+          pull=$(gh api "repos/$REPO/pulls/$PR" --jq '"\(.changed_files) \(.head.sha)"')
+          read -r total head <<<"$pull"
+          if [[ "$head" != "$HEAD_SHA" ]]; then
+            echo "::error::the head of the pull request moved: the run of the new head checks it"
+            exit 1
+          fi
+          rows=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '
+            .[] | .status != "added" and ([.filename, .previous_filename] | any(. == ".github/workflows/privacy-guard.yml"))')
+          count=$(grep -c . <<<"$rows" || true)
+          if [[ "$count" != "$total" ]]; then
+            echo "::error::read $count of $total changed files (the API stops at 3000): split the pull request"
+            exit 1
+          fi
+          if grep -qx true <<<"$rows"; then
+            echo "::error::this pull request changes, deletes or renames $guard"
+            echo "To do that on purpose, first remove the two guard checks from the required checks."
+            exit 1
+          fi
+          dir=.github/workflows
+          if ! list=$(gh api "repos/$REPO/contents/$dir?ref=$HEAD_SHA" 2>/dev/null); then
+            if [[ "$(jq -r '"\(.status) \(.message)"' <<<"$list")" == "404 Not Found" ]]; then
+              echo "no workflow folder"
+              exit 0
+            fi
+            echo "::error::cannot read $dir"
+            exit 1
+          fi
+          files=$(jq -r '.[] | select(.type != "dir" and (.name | test("\\.ya?ml$"; "i"))) | "\(.type) \(.name | @uri)"' <<<"$list")
+          failed=0
+          if ! command -v python3 >/dev/null 2>&1 || ! python3 -I -c 'import yaml' >/dev/null 2>&1; then
+            echo "::error::python3 with PyYAML is required to check workflow permissions"
+            exit 1
+          fi
+          # NOTE: one API call for each workflow file: a repository with hundreds of workflows can reach the rate limit
+          # of the token or the job timeout. Upgrade: one GraphQL query for the folder at the head commit.
+          while read -r type name; do
+            [[ -n "$name" ]] || continue
+            if [[ "$type" != file ]]; then
+              echo "::error::$dir/$name is not a regular file"
+              failed=1
+              continue
+            fi
+            text=$(gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/$dir/$name?ref=$HEAD_SHA")
+            rc=0
+            python3 -I -c '
+          import sys, yaml
+          try:
+              doc = yaml.safe_load(sys.stdin)
+          except yaml.YAMLError:
+              sys.exit(2)
+          if not isinstance(doc, dict):
+              sys.exit(0)
+          perms = [doc.get("permissions")]
+          jobs = doc.get("jobs")
+          if isinstance(jobs, dict):
+              for j in jobs.values():
+                  if isinstance(j, dict):
+                      perms.append(j.get("permissions"))
+          if any(p == "write-all" for p in perms):
+              sys.exit(1)
+          ' <<<"$text" || rc=$?
+            if ((rc == 1)); then
+              echo "::error::$dir/$name asks for all write permissions: give each job only the permissions that it needs"
+              failed=1
+            elif ((rc != 0)); then
+              echo "::error::$dir/$name is not valid YAML"
+              failed=1
+            fi
+          done <<<"$files"
+          exit "$failed"
+"#;
+
+const CREATE_COMMIT_MUTATION: &str = "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }";
+
+/// Repository merge settings enforced by `github-harden`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeSettings {
+    pub allow_merge_commit: bool,
+    pub allow_squash_merge: bool,
+    pub allow_rebase_merge: bool,
+    pub delete_branch_on_merge: bool,
+    pub allow_update_branch: bool,
+    pub allow_auto_merge: bool,
 }
 
-impl From<Method> for PlanMethod {
-    fn from(method: Method) -> Self {
-        Self::Http(method)
+impl Default for MergeSettings {
+    fn default() -> Self {
+        Self {
+            allow_merge_commit: true,
+            allow_squash_merge: true,
+            allow_rebase_merge: true,
+            delete_branch_on_merge: true,
+            allow_update_branch: true,
+            allow_auto_merge: false,
+        }
     }
+}
+
+impl MergeSettings {
+    pub fn to_json_value(&self) -> Value {
+        serde_json::to_value(self).expect("MergeSettings serializes to JSON")
+    }
+
+    /// Compare `self` against a GitHub repository JSON object and return a
+    /// semicolon-separated diff string if any policy-managed field differs.
+    pub fn diff_against(&self, current: &Value) -> Option<String> {
+        let want = self.to_json_value();
+        let want_obj = want.as_object()?;
+        let mut diffs = Vec::new();
+        for (key, expected) in want_obj {
+            let actual = current.get(key);
+            if actual != Some(expected) {
+                let actual_str = actual
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "null".to_string());
+                diffs.push(format!("{key} {actual_str} -> {expected}"));
+            }
+        }
+        if diffs.is_empty() {
+            None
+        } else {
+            Some(diffs.join("; "))
+        }
+    }
+}
+
+/// Typed domain action for a planned change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanAction {
+    MergeSettings(MergeSettings),
+    DisableActions {
+        runs_count: usize,
+    },
+    LegacyRuleset {
+        path: String,
+        body: Value,
+        unblocks: bool,
+    },
+    ProtectDefaultBranch {
+        method: Method,
+        path: String,
+        body: Value,
+        unblocks: bool,
+    },
+    RequireStatusChecks {
+        method: Method,
+        path: String,
+        body: Value,
+    },
+    UpdateProductionEnvironment {
+        method: Method,
+        path: String,
+        body: Value,
+    },
+    PrivacyGuard {
+        base_branch: String,
+        workflow_path: String,
+        branch_name: String,
+        workflow_content: String,
+    },
+    RemoveGuardChecks {
+        ruleset_id: u64,
+        body: Value,
+    },
+    LowRiskHttp {
+        method: Method,
+        path: String,
+        body: Option<Value>,
+        priority: u32,
+    },
+    OwnHttp {
+        method: Method,
+        path: String,
+        body: Option<Value>,
+        priority: u32,
+    },
+}
+
+impl PlanAction {
+    fn action_meta(&self) -> (u32, bool, u8) {
+        match self {
+            Self::DisableActions { runs_count } => {
+                let own = *runs_count > 0;
+                (0, own, u8::from(own))
+            }
+            Self::LegacyRuleset { .. } => (1, true, 1),
+            Self::ProtectDefaultBranch { .. } => (2, true, 2),
+            Self::RequireStatusChecks { .. } => (3, true, 3),
+            Self::UpdateProductionEnvironment { .. } => (7, true, 7),
+            Self::MergeSettings(_) => (10, false, 0),
+            Self::PrivacyGuard { .. } => (11, true, 11),
+            Self::RemoveGuardChecks { .. } => (12, true, 12),
+            Self::LowRiskHttp { priority, .. } => (*priority, false, 0),
+            Self::OwnHttp { priority, .. } => {
+                (*priority, true, u8::try_from(*priority).unwrap_or(1))
+            }
+        }
+    }
+
+    pub fn is_own(&self) -> bool {
+        self.action_meta().1
+    }
+
+    pub fn priority(&self) -> u32 {
+        self.action_meta().0
+    }
+
+    pub fn unblocks(&self) -> bool {
+        match self {
+            Self::LegacyRuleset { unblocks, .. }
+            | Self::ProtectDefaultBranch { unblocks, .. } => *unblocks,
+            _ => false,
+        }
+    }
+
+    pub fn is_merge_settings(&self) -> bool {
+        matches!(self, Self::MergeSettings(_))
+    }
+
+    pub fn confirmation_prompt(&self, repo: &str, repo_count: usize) -> String {
+        let is_org = match self {
+            Self::LegacyRuleset { path, .. }
+            | Self::ProtectDefaultBranch { path, .. }
+            | Self::LowRiskHttp { path, .. }
+            | Self::OwnHttp { path, .. } => path.starts_with("orgs/"),
+            _ => false,
+        };
+        let name = if repo_count > 1 && !is_org {
+            format!("these {repo_count} repositories")
+        } else {
+            repo.to_string()
+        };
+
+        match self {
+            Self::DisableActions { .. } => {
+                if repo_count > 1 {
+                    format!("{name} run pull request checks. Turn their Actions off?")
+                } else {
+                    format!("{name} runs pull request checks. Turn its Actions off?")
+                }
+            }
+            Self::LegacyRuleset { .. } => {
+                if repo_count > 1 && !is_org {
+                    format!("Change this older ruleset on {name}?")
+                } else {
+                    "Change this older ruleset?".to_string()
+                }
+            }
+            Self::ProtectDefaultBranch { .. } => {
+                format!("This stops direct pushes to the default branch of {name}. Write it?")
+            }
+            Self::RequireStatusChecks { .. } => format!("Require these checks on {name}?"),
+            Self::UpdateProductionEnvironment { .. } => {
+                format!("Change the production environment of {name}?")
+            }
+            Self::PrivacyGuard { .. } => {
+                format!("Add the privacy guard workflow to {name} with a pull request?")
+            }
+            Self::RemoveGuardChecks { .. } => {
+                format!("Remove the guard checks from the required checks of {name}?")
+            }
+            Self::MergeSettings(_)
+            | Self::LowRiskHttp { .. }
+            | Self::OwnHttp { .. } => {
+                format!("Apply change for {name}?")
+            }
+        }
+    }
+
+    fn to_record(
+        &self,
+        repo: String,
+        text: String,
+        undo: Option<String>,
+        why: Option<String>,
+    ) -> PlanRecord {
+        let (method, path, body) = match self {
+            Self::MergeSettings(settings) => (
+                Some(Method::Patch),
+                format!("repos/{repo}"),
+                Some(settings.to_json_value()),
+            ),
+            Self::DisableActions { .. } => (
+                Some(Method::Put),
+                format!("repos/{repo}/actions/permissions"),
+                Some(json!({ "enabled": false })),
+            ),
+            Self::LegacyRuleset { path, body, .. } => {
+                (Some(Method::Put), path.clone(), Some(body.clone()))
+            }
+            Self::ProtectDefaultBranch {
+                method, path, body, ..
+            }
+            | Self::RequireStatusChecks { method, path, body }
+            | Self::UpdateProductionEnvironment { method, path, body } => {
+                (Some(*method), path.clone(), Some(body.clone()))
+            }
+            Self::PrivacyGuard {
+                base_branch,
+                workflow_path,
+                ..
+            } => (
+                None,
+                format!("repos/{repo}/contents/{workflow_path}"),
+                Some(Value::String(base_branch.clone())),
+            ),
+            Self::RemoveGuardChecks { ruleset_id, body } => (
+                Some(Method::Put),
+                format!("repos/{repo}/rulesets/{ruleset_id}"),
+                Some(body.clone()),
+            ),
+            Self::LowRiskHttp {
+                method, path, body, ..
+            }
+            | Self::OwnHttp {
+                method, path, body, ..
+            } => (Some(*method), path.clone(), body.clone()),
+        };
+
+        let (priority, _, own) = self.action_meta();
+
+        PlanRecord {
+            priority,
+            own,
+            method,
+            path,
+            body,
+            text,
+            repo,
+            undo,
+            why,
+            unblocks: self.unblocks(),
+        }
+    }
+}
+
+/// A typed planned action with repository and display metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedAction {
+    pub action: PlanAction,
+    pub repo: String,
+    pub text: String,
+    pub undo: Option<String>,
+    pub why: Option<String>,
 }
 
 /// Confirmation prompt mode when applying a plan.
@@ -30,7 +436,7 @@ pub enum ApplyMode {
 pub struct PlanRecord {
     pub priority: u32,
     pub own: u8,
-    pub method: PlanMethod,
+    pub method: Option<Method>,
     pub path: String,
     pub body: Option<Value>,
     pub text: String,
@@ -38,14 +444,6 @@ pub struct PlanRecord {
     pub undo: Option<String>,
     pub why: Option<String>,
     pub unblocks: bool,
-}
-
-impl PlanRecord {
-    fn is_merge_settings(&self) -> bool {
-        self.method == PlanMethod::Http(Method::Patch)
-            && self.path == format!("repos/{}", self.repo)
-            && self.body.as_ref() == Some(&MergeSettings::default().to_json_value())
-    }
 }
 
 /// A confirmation group (`low` or `own`) for grouped audit display and prompting.
@@ -71,6 +469,7 @@ pub struct ApplyReport {
 #[derive(Debug, Clone, Default)]
 pub struct PlanStore {
     records: Vec<PlanRecord>,
+    actions: Vec<PlanAction>,
     reports: Vec<String>,
 }
 
@@ -79,8 +478,15 @@ impl PlanStore {
         Self::default()
     }
 
-    pub fn add(&mut self, record: PlanRecord) {
+    pub fn add_action(&mut self, planned: PlannedAction) {
+        let record = planned.action.to_record(
+            planned.repo,
+            planned.text,
+            planned.undo,
+            planned.why,
+        );
         self.records.push(record);
+        self.actions.push(planned.action);
     }
 
     pub fn add_report(&mut self, repo: &str, message: &str) {
@@ -89,6 +495,7 @@ impl PlanStore {
 
     pub fn merge(&mut self, other: PlanStore) {
         self.records.extend(other.records);
+        self.actions.extend(other.actions);
         self.reports.extend(other.reports);
     }
 
@@ -104,17 +511,15 @@ impl PlanStore {
             );
             return;
         }
-        self.add(PlanRecord {
-            priority: 10,
-            own: 0,
-            method: PlanMethod::Http(Method::Patch),
-            path: format!("repos/{repo}"),
-            body: Some(MergeSettings::default().to_json_value()),
-            text: format!("merge settings (one PATCH): {diff}"),
+        self.add_action(PlannedAction {
+            action: PlanAction::MergeSettings(MergeSettings::default()),
             repo: repo.to_string(),
+            text: format!("merge settings (one PATCH): {diff}"),
             undo: None,
-            why: Some("Merge commits keep the true history, and delete on merge removes stale branches.".to_string()),
-            unblocks: false,
+            why: Some(
+                "Merge commits keep the true history, and delete on merge removes stale branches."
+                    .to_string(),
+            ),
         });
     }
 
@@ -134,11 +539,11 @@ impl PlanStore {
     pub fn counts(&self) -> (usize, usize) {
         let mut low = 0;
         let mut own = 0;
-        for rec in &self.records {
-            if rec.own == 0 {
-                low += 1;
-            } else {
+        for action in self.actions.iter().take(self.records.len()) {
+            if action.is_own() {
                 own += 1;
+            } else {
+                low += 1;
             }
         }
         (low, own)
@@ -150,7 +555,7 @@ impl PlanStore {
         let mut groups: Vec<PlanGroup> = Vec::new();
 
         for (idx, rec) in self.records.iter().enumerate() {
-            let is_own = rec.own > 0;
+            let is_own = self.actions[idx].is_own();
             let key = normalize_group_key(&rec.text);
             if let Some(&group_idx) = seen.get(&(is_own, key.clone())) {
                 let group = &mut groups[group_idx];
@@ -206,8 +611,9 @@ impl PlanStore {
                     if !group.is_own {
                         continue;
                     }
-                    let first = &self.records[group.indices[0]];
-                    let prompt = own_question(first, group.repos.len());
+                    let first = group.indices[0];
+                    let prompt = self.actions[first]
+                        .confirmation_prompt(&self.records[first].repo, group.repos.len());
                     if transport.confirm(&prompt).await? {
                         for idx in group.indices {
                             accepted[idx] = true;
@@ -219,13 +625,13 @@ impl PlanStore {
                 for idx in own_order {
                     let rec = &self.records[idx];
                     if accepted[idx] {
-                        if self.execute_record(transport, rec, &mut report, &mut guard_email_confirmed).await? {
+                        if self.execute_entry(transport, idx, &mut report, &mut guard_email_confirmed).await? {
                             continue;
                         }
                     } else {
                         push_skipped_record(rec, &mut report.skipped);
                     }
-                    if rec.unblocks {
+                    if self.actions[idx].unblocks() {
                         report.held_repos.insert(rec.repo.clone());
                     }
                 }
@@ -242,16 +648,16 @@ impl PlanStore {
                 let own_order = self.sorted_indices(true);
                 for idx in own_order {
                     let rec = &self.records[idx];
-                    let prompt = own_question(rec, 1);
+                    let prompt = self.actions[idx].confirmation_prompt(&rec.repo, 1);
                     let confirmed = transport.confirm(&prompt).await?;
                     if confirmed {
-                        if self.execute_record(transport, rec, &mut report, &mut guard_email_confirmed).await? {
+                        if self.execute_entry(transport, idx, &mut report, &mut guard_email_confirmed).await? {
                             continue;
                         }
                     } else {
                         push_skipped_record(rec, &mut report.skipped);
                     }
-                    if rec.unblocks {
+                    if self.actions[idx].unblocks() {
                         report.held_repos.insert(rec.repo.clone());
                     }
                 }
@@ -277,16 +683,11 @@ impl PlanStore {
     }
 
     fn sorted_indices(&self, own_tier: bool) -> Vec<usize> {
-        let mut indices: Vec<usize> = self
-            .records
-            .iter()
-            .enumerate()
-            .filter(|(_, rec)| (rec.own > 0) == own_tier)
-            .map(|(idx, _)| idx)
+        let mut indices: Vec<usize> = (0..self.records.len())
+            .filter(|&idx| self.actions[idx].is_own() == own_tier)
             .collect();
         indices.sort_by_key(|&idx| {
-            let rec = &self.records[idx];
-            (!rec.unblocks, rec.priority, idx)
+            (!self.actions[idx].unblocks(), self.actions[idx].priority(), idx)
         });
         indices
     }
@@ -299,7 +700,7 @@ impl PlanStore {
     ) -> Result<(), TransportError> {
         for idx in self.sorted_indices(false) {
             let rec = &self.records[idx];
-            if rec.is_merge_settings() && report.held_repos.contains(&rec.repo) {
+            if self.actions[idx].is_merge_settings() && report.held_repos.contains(&rec.repo) {
                 push_unique(
                     &mut report.skipped,
                     format!(
@@ -309,33 +710,46 @@ impl PlanStore {
                 );
                 continue;
             }
-            let ok = self.execute_record(transport, rec, report, guard_email_confirmed).await?;
-            if !ok && rec.unblocks {
+            let ok = self.execute_entry(transport, idx, report, guard_email_confirmed).await?;
+            if !ok && self.actions[idx].unblocks() {
                 report.held_repos.insert(rec.repo.clone());
             }
         }
         Ok(())
     }
 
-    async fn execute_record(
+    async fn execute_entry(
         &self,
         transport: &dyn Transport,
-        rec: &PlanRecord,
+        idx: usize,
         report: &mut ApplyReport,
         guard_email_confirmed: &mut Option<bool>,
     ) -> Result<bool, TransportError> {
-        let method = match rec.method {
-            PlanMethod::Http(m) => m,
-            PlanMethod::Guard => {
-                return crate::guard::send_guard_with_email_confirm(
-                    transport,
-                    rec,
-                    report,
-                    guard_email_confirmed,
-                )
-                .await;
-            }
-        };
+        let rec = &self.records[idx];
+        if let PlanAction::PrivacyGuard {
+            base_branch,
+            workflow_path,
+            branch_name,
+            workflow_content,
+        } = &self.actions[idx]
+        {
+            return send_guard_with_email_confirm(
+                transport,
+                &GuardRequest {
+                    full: &rec.repo,
+                    text: &rec.text,
+                    base: base_branch,
+                    workflow_path,
+                    branch_name,
+                    workflow_content,
+                },
+                report,
+                guard_email_confirmed,
+            )
+            .await;
+        }
+
+        let method = rec.method.expect("non-guard PlanAction has HTTP method");
 
         let mut req = ApiRequest::new(method, &rec.path);
         if let Some(ref body) = rec.body {
@@ -401,37 +815,320 @@ fn normalize_group_key(text: &str) -> String {
     out
 }
 
-fn own_question(rec: &PlanRecord, repo_count: usize) -> String {
-    let name = if repo_count > 1 && !rec.path.starts_with("orgs/") {
-        format!("these {repo_count} repositories")
+fn guard_failed(report: &mut ApplyReport, repo: &str, text: &str, message: &str) {
+    report.failed_count += 1;
+    let entry = if message.is_empty() {
+        format!("{repo}: {text}")
     } else {
-        rec.repo.clone()
+        format!("{repo}: {text} ({message})")
     };
+    push_unique(&mut report.skipped, entry);
+}
 
-    match rec.own {
-        1 => {
-            if rec.path.ends_with("/actions/permissions") {
-                if repo_count > 1 {
-                    format!("{name} run pull request checks. Turn their Actions off?")
-                } else {
-                    format!("{name} runs pull request checks. Turn its Actions off?")
-                }
-            } else if repo_count > 1 {
-                format!("Change this older ruleset on {name}?")
+fn is_noreply_email(email: &str) -> bool {
+    let lower = email.trim().to_ascii_lowercase();
+    lower.ends_with("@users.noreply.github.com") || lower == "noreply@github.com"
+}
+
+async fn lacks_workflow_scope(transport: &dyn Transport, message: &str) -> Result<bool, TransportError> {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("workflow") && lower.contains("scope") {
+        return Ok(true);
+    }
+    let user_resp = transport
+        .request(ApiRequest::new(Method::Get, "user"))
+        .await;
+    let Ok(resp) = user_resp else {
+        return Ok(false);
+    };
+    let Some(scopes) = resp
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-oauth-scopes"))
+        .map(|(_, v)| v.as_str())
+    else {
+        return Ok(false);
+    };
+    let has_workflow = scopes
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .any(|s| s == "workflow");
+    Ok(!has_workflow)
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+struct GuardRequest<'a> {
+    full: &'a str,
+    text: &'a str,
+    base: &'a str,
+    workflow_path: &'a str,
+    branch_name: &'a str,
+    workflow_content: &'a str,
+}
+
+async fn send_guard_with_email_confirm(
+    transport: &dyn Transport,
+    req: &GuardRequest<'_>,
+    report: &mut ApplyReport,
+    email_confirmed: &mut Option<bool>,
+) -> Result<bool, TransportError> {
+    let GuardRequest {
+        full,
+        text,
+        base,
+        workflow_path,
+        branch_name,
+        workflow_content,
+    } = *req;
+    let confirmed = match *email_confirmed {
+        Some(val) => val,
+        None => {
+            let val = transport
+                .confirm("Is \"Keep my email addresses private\" on for the account that writes? The commit of the privacy guard carries the email of that account (https://github.com/settings/emails).")
+                .await?;
+            *email_confirmed = Some(val);
+            val
+        }
+    };
+    if !confirmed {
+        guard_failed(
+            report,
+            full,
+            text,
+            "turn on \"Keep my email addresses private\", then run again",
+        );
+        return Ok(false);
+    }
+
+    let head_resp = transport
+        .request(ApiRequest::new(
+            Method::Get,
+            format!("repos/{full}/git/ref/heads/{base}"),
+        ))
+        .await?;
+    if !head_resp.is_success() {
+        let msg = api_error_message(head_resp.status, &head_resp.body);
+        guard_failed(report, full, text, &msg);
+        return Ok(false);
+    }
+    let head = head_resp
+        .json::<Value>()
+        .ok()
+        .and_then(|v| v.pointer("/object/sha").and_then(Value::as_str).map(ToOwned::to_owned))
+        .unwrap_or_default();
+
+    let create_ref_resp = transport
+        .request(
+            ApiRequest::new(Method::Post, format!("repos/{full}/git/refs")).with_body(json!({
+                "ref": format!("refs/heads/{branch_name}"),
+                "sha": head
+            })),
+        )
+        .await?;
+
+    let mut tip = head.clone();
+    if !create_ref_resp.is_success() {
+        let existing_ref_resp = transport
+            .request(ApiRequest::new(
+                Method::Get,
+                format!("repos/{full}/git/ref/heads/{branch_name}"),
+            ))
+            .await?;
+        if !existing_ref_resp.is_success() {
+            let msg = api_error_message(create_ref_resp.status, &create_ref_resp.body);
+            guard_failed(report, full, text, &msg);
+            return Ok(false);
+        }
+        tip = existing_ref_resp
+            .json::<Value>()
+            .ok()
+            .and_then(|v| v.pointer("/object/sha").and_then(Value::as_str).map(ToOwned::to_owned))
+            .unwrap_or_default();
+    }
+
+    if tip != head {
+        let patch_resp = transport
+            .request(
+                ApiRequest::new(Method::Patch, format!("repos/{full}/git/refs/heads/{branch_name}"))
+                    .with_body(json!({ "sha": head, "force": false })),
+            )
+            .await?;
+        if patch_resp.is_success() {
+            tip = head.clone();
+        }
+    }
+
+    let mut commit_sha = tip.clone();
+    if tip == head {
+        let encoded = base64_encode(workflow_content.as_bytes());
+        let gql_resp = transport
+            .graphql(
+                CREATE_COMMIT_MUTATION,
+                json!({
+                    "input": {
+                        "branch": {
+                            "repositoryNameWithOwner": full,
+                            "branchName": branch_name
+                        },
+                        "expectedHeadOid": head,
+                        "message": { "headline": "ci: add the privacy guard workflow" },
+                        "fileChanges": {
+                            "additions": [{
+                                "path": workflow_path,
+                                "contents": encoded
+                            }]
+                        }
+                    }
+                }),
+            )
+            .await?;
+
+        let gql_val = gql_resp.json::<Value>().ok();
+        let gql_err = gql_val
+            .as_ref()
+            .and_then(|v| v.get("errors"))
+            .and_then(Value::as_array)
+            .and_then(|errs| errs.first())
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+
+        if !gql_resp.is_success() || gql_err.is_some() {
+            let msg = gql_err.unwrap_or_else(|| api_error_message(gql_resp.status, &gql_resp.body));
+            let reason = if lacks_workflow_scope(transport, &msg).await? {
+                format!("{msg}; missing workflow OAuth scope (run `gh auth refresh --scopes workflow`)")
             } else {
-                "Change this older ruleset?".to_string()
+                msg
+            };
+            guard_failed(report, full, text, &reason);
+            return Ok(false);
+        }
+
+        if let Some(oid) = gql_val
+            .as_ref()
+            .and_then(|v| v.pointer("/data/createCommitOnBranch/commit/oid"))
+            .and_then(Value::as_str)
+        {
+            commit_sha = oid.to_string();
+        }
+    } else {
+        match fetch_raw_repo_file(transport, full, &format!("{workflow_path}?ref={branch_name}")).await? {
+            RawFileResult::Content(content) => {
+                if content.trim_end_matches('\n') != workflow_content.trim_end_matches('\n') {
+                    guard_failed(
+                        report,
+                        full,
+                        text,
+                        &format!(
+                            "branch {branch_name} exists with other content: delete it, then run again: https://github.com/{full}/branches"
+                        ),
+                    );
+                    return Ok(false);
+                }
+            }
+            RawFileResult::NotFound => {}
+            RawFileResult::Error(err) => {
+                guard_failed(
+                    report,
+                    full,
+                    text,
+                    &format!("cannot read {workflow_path} on branch {branch_name}: {err}"),
+                );
+                return Ok(false);
             }
         }
-        2 => format!("This stops direct pushes to the default branch of {name}. Write it?"),
-        3 => format!("Require these checks on {name}?"),
-        4 => format!("Require full commit SHA pins for Actions on {name}?"),
-        5 => format!("Make future releases of {name} immutable?"),
-        6 => format!("Turn on CodeQL code scanning for {name}?"),
-        7 => format!("Change the production environment of {name}?"),
-        8 => format!("Set the workflow token of {name} to read only?"),
-        10 => format!("Make the security configuration the default for {name}?"),
-        11 => format!("Add the privacy guard workflow to {name} with a pull request?"),
-        12 => format!("Remove the guard checks from the required checks of {name}?"),
-        _ => format!("Apply change for {name}?"),
     }
+
+    let commit_ref = if commit_sha.is_empty() {
+        branch_name.to_string()
+    } else {
+        commit_sha
+    };
+    let commit_resp = transport
+        .request(ApiRequest::new(
+            Method::Get,
+            format!("repos/{full}/commits/{commit_ref}"),
+        ))
+        .await?;
+    if !commit_resp.is_success() {
+        guard_failed(
+            report,
+            full,
+            text,
+            "cannot read the commit of the privacy guard, so no pull request: run again",
+        );
+        return Ok(false);
+    }
+
+    let commit_val: Value = commit_resp.json()?;
+    let author_email = commit_val
+        .pointer("/commit/author/email")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let committer_email = commit_val
+        .pointer("/commit/committer/email")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !is_noreply_email(author_email) || !is_noreply_email(committer_email) {
+        guard_failed(
+            report,
+            full,
+            text,
+            &format!(
+                "the commit on branch {branch_name} shows an email that is not a GitHub noreply address, so no pull request. Turn on \"Keep my email addresses private\", delete the branch, then run again: https://github.com/{full}/branches"
+            ),
+        );
+        return Ok(false);
+    }
+
+    let pr_resp = transport
+        .request(
+            ApiRequest::new(Method::Post, format!("repos/{full}/pulls")).with_body(json!({
+                "title": "ci: add the privacy guard workflow",
+                "head": branch_name,
+                "base": base,
+                "body": "github-harden adds this workflow. It stops each pull request that has a commit with an author, committer or -by: trailer email that is not a noreply address, and each workflow that asks for all write permissions. It also fails a pull request that changes, deletes or renames this file.\n\nAfter the merge, run github-harden again: it then makes the two checks required."
+            })),
+        )
+        .await?;
+    if !pr_resp.is_success() {
+        let msg = api_error_message(pr_resp.status, &pr_resp.body);
+        guard_failed(report, full, text, &msg);
+        return Ok(false);
+    }
+
+    let pr_number = pr_resp
+        .json::<Value>()
+        .ok()
+        .and_then(|v| v.get("number").and_then(Value::as_u64))
+        .unwrap_or(0);
+    report.applied_count += 1;
+    report
+        .undo_commands
+        .push(format!("gh pr close {pr_number} --repo {full} --delete-branch"));
+
+    Ok(true)
 }

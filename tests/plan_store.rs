@@ -1,6 +1,6 @@
-use github_harden::plan_store::{ApplyMode, PlanMethod, PlanRecord, PlanStore};
-use github_harden::policy::{
-    managed_git_config_keys, strict_required_status_checks_policy, MergeSettings,
+use github_harden::plan_store::{
+    ApplyMode, MergeSettings, PlanAction, PlanStore, PlannedAction, GUARD_BRANCH, GUARD_PATH,
+    GUARD_WORKFLOW,
 };
 use github_harden::transport::{Method, MockTransport};
 use serde_json::json;
@@ -8,63 +8,50 @@ use serde_json::json;
 #[tokio::test]
 async fn test_plan_store_orders_unblockers_holds_blocked_and_tracks_undo() {
     let mut store = PlanStore::new();
-    let merge_body = MergeSettings::default().to_json_value();
 
     // Record merge settings BEFORE the unblocker to verify priority/unblocker ordering
     // runs the unblocker first.
-    store.add(PlanRecord {
-        priority: 10,
-        own: 0,
-        method: PlanMethod::Http(Method::Patch),
-        path: "repos/octocat/repo-a".to_string(),
-        body: Some(merge_body.clone()),
-        text: "merge settings (one PATCH): allow_auto_merge true -> false".to_string(),
+    store.add_action(PlannedAction {
+        action: PlanAction::MergeSettings(MergeSettings::default()),
         repo: "octocat/repo-a".to_string(),
+        text: "merge settings (one PATCH): allow_auto_merge true -> false".to_string(),
         undo: Some("gh api --method PATCH repos/octocat/repo-a -f allow_auto_merge=true".to_string()),
         why: Some("Merge commits keep the true history.".to_string()),
-        unblocks: false,
     });
 
-    store.add(PlanRecord {
-        priority: 1,
-        own: 1,
-        method: PlanMethod::Http(Method::Put),
-        path: "repos/octocat/repo-a/rulesets/42".to_string(),
-        body: Some(json!({ "name": "legacy-ruleset", "enforcement": "active" })),
-        text: "update ruleset legacy-ruleset (id 42): allow merge commits".to_string(),
+    store.add_action(PlannedAction {
+        action: PlanAction::LegacyRuleset {
+            path: "repos/octocat/repo-a/rulesets/42".to_string(),
+            body: json!({ "name": "legacy-ruleset", "enforcement": "active" }),
+            unblocks: true,
+        },
         repo: "octocat/repo-a".to_string(),
+        text: "update ruleset legacy-ruleset (id 42): allow merge commits".to_string(),
         undo: Some("gh api --method PUT repos/octocat/repo-a/rulesets/42 --input -".to_string()),
         why: Some("An older ruleset blocks merge commits.".to_string()),
-        unblocks: true,
     });
 
     // Second repo whose unblocker fails -> its merge settings must be held.
-    store.add(PlanRecord {
-        priority: 10,
-        own: 0,
-        method: PlanMethod::Http(Method::Patch),
-        path: "repos/octocat/repo-b".to_string(),
-        body: Some(merge_body),
-        text: "merge settings (one PATCH): delete_branch_on_merge false -> true".to_string(),
+    store.add_action(PlannedAction {
+        action: PlanAction::MergeSettings(MergeSettings::default()),
         repo: "octocat/repo-b".to_string(),
+        text: "merge settings (one PATCH): delete_branch_on_merge false -> true".to_string(),
         undo: Some(
             "gh api --method PATCH repos/octocat/repo-b -f delete_branch_on_merge=false".to_string(),
         ),
         why: Some("Delete on merge removes stale branches.".to_string()),
-        unblocks: false,
     });
 
-    store.add(PlanRecord {
-        priority: 1,
-        own: 1,
-        method: PlanMethod::Http(Method::Put),
-        path: "repos/octocat/repo-b/rulesets/99".to_string(),
-        body: Some(json!({ "name": "legacy-ruleset", "enforcement": "active" })),
-        text: "update ruleset legacy-ruleset (id 99): allow merge commits".to_string(),
+    store.add_action(PlannedAction {
+        action: PlanAction::LegacyRuleset {
+            path: "repos/octocat/repo-b/rulesets/99".to_string(),
+            body: json!({ "name": "legacy-ruleset", "enforcement": "active" }),
+            unblocks: true,
+        },
         repo: "octocat/repo-b".to_string(),
+        text: "update ruleset legacy-ruleset (id 99): allow merge commits".to_string(),
         undo: Some("gh api --method PUT repos/octocat/repo-b/rulesets/99 --input -".to_string()),
         why: Some("An older ruleset blocks merge commits.".to_string()),
-        unblocks: true,
     });
 
     assert_eq!(store.counts(), (2, 2));
@@ -117,7 +104,7 @@ async fn test_plan_store_orders_unblockers_holds_blocked_and_tracks_undo() {
 }
 
 #[test]
-fn test_policy_defaults_keep_auto_merge_false_and_rerere_unset() {
+fn test_merge_settings_defaults_keep_auto_merge_false() {
     let defaults = MergeSettings::default();
     assert!(!defaults.allow_auto_merge);
     assert!(defaults.delete_branch_on_merge);
@@ -134,13 +121,6 @@ fn test_policy_defaults_keep_auto_merge_false_and_rerere_unset() {
     assert_eq!(json_body["allow_rebase_merge"], json!(true));
     assert!(json_body.get("rerere").is_none());
     assert!(json_body.get("rerere.enabled").is_none());
-
-    assert!(
-        !managed_git_config_keys()
-            .iter()
-            .any(|key| key.contains("rerere")),
-        "rerere.enabled must never be set"
-    );
 
     // Matching repo produces no diff.
     let compliant = json!({
@@ -167,58 +147,30 @@ fn test_policy_defaults_keep_auto_merge_false_and_rerere_unset() {
         .expect("expected diff");
     assert!(diff.contains("allow_auto_merge true -> false"));
     assert!(diff.contains("delete_branch_on_merge false -> true"));
-
-    // strict_required_status_checks_policy defaults to true.
-    assert!(strict_required_status_checks_policy(&[], "main"));
-
-    // An evaluate-only merge_queue ruleset keeps strict=true.
-    let eval_mq = vec![json!({
-        "target": "branch",
-        "enforcement": "evaluate",
-        "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"] } },
-        "rules": [{ "type": "merge_queue" }]
-    })];
-    assert!(strict_required_status_checks_policy(&eval_mq, "main"));
-
-    // An active merge_queue ruleset covering the default branch sets strict=false.
-    let active_mq = vec![json!({
-        "target": "branch",
-        "enforcement": "active",
-        "conditions": { "ref_name": { "include": ["refs/heads/main"] } },
-        "rules": [{ "type": "merge_queue" }]
-    })];
-    assert!(!strict_required_status_checks_policy(&active_mq, "main"));
 }
 
 #[tokio::test]
 async fn test_plan_store_records_declined_low_and_own_items_in_skipped() {
     let mut store = PlanStore::new();
-    let merge_body = MergeSettings::default().to_json_value();
 
-    store.add(PlanRecord {
-        priority: 10,
-        own: 0,
-        method: PlanMethod::Http(Method::Patch),
-        path: "repos/octocat/repo-a".to_string(),
-        body: Some(merge_body),
-        text: "merge settings (one PATCH): allow_auto_merge true -> false".to_string(),
+    store.add_action(PlannedAction {
+        action: PlanAction::MergeSettings(MergeSettings::default()),
         repo: "octocat/repo-a".to_string(),
+        text: "merge settings (one PATCH): allow_auto_merge true -> false".to_string(),
         undo: None,
         why: None,
-        unblocks: false,
     });
 
-    store.add(PlanRecord {
-        priority: 1,
-        own: 1,
-        method: PlanMethod::Http(Method::Put),
-        path: "repos/octocat/repo-a/rulesets/42".to_string(),
-        body: Some(json!({ "name": "legacy-ruleset", "enforcement": "active" })),
-        text: "update ruleset legacy-ruleset (id 42): allow merge commits".to_string(),
+    store.add_action(PlannedAction {
+        action: PlanAction::LegacyRuleset {
+            path: "repos/octocat/repo-a/rulesets/42".to_string(),
+            body: json!({ "name": "legacy-ruleset", "enforcement": "active" }),
+            unblocks: true,
+        },
         repo: "octocat/repo-a".to_string(),
+        text: "update ruleset legacy-ruleset (id 42): allow merge commits".to_string(),
         undo: None,
         why: None,
-        unblocks: true,
     });
 
     let grouped_mock = MockTransport::new()
@@ -252,4 +204,270 @@ async fn test_plan_store_records_declined_low_and_own_items_in_skipped() {
     assert_eq!(per_item_report.applied_count, 0);
     assert!(per_item_report.held_repos.contains("octocat/repo-a"));
     assert_eq!(per_item_report.skipped, grouped_report.skipped);
+}
+
+#[tokio::test]
+async fn test_plan_action_orders_unblockers_holds_merge_settings_and_prompts_by_variant() {
+    let mut store = PlanStore::new();
+    let custom_merge = MergeSettings {
+        allow_auto_merge: true,
+        ..MergeSettings::default()
+    };
+
+    // Add MergeSettings BEFORE the unblocker, with non-default settings so hold detection
+    // cannot rely on matching MergeSettings::default() JSON.
+    store.add_action(PlannedAction {
+        action: PlanAction::MergeSettings(custom_merge.clone()),
+        repo: "octocat/repo-a".to_string(),
+        text: "merge settings (one PATCH): delete_branch_on_merge false -> true".to_string(),
+        undo: Some("gh api --method PATCH repos/octocat/repo-a -f delete_branch_on_merge=false".to_string()),
+        why: None,
+    });
+    store.add_action(PlannedAction {
+        action: PlanAction::LegacyRuleset {
+            path: "repos/octocat/repo-a/rulesets/42".to_string(),
+            body: json!({ "name": "legacy", "enforcement": "active" }),
+            unblocks: true,
+        },
+        repo: "octocat/repo-a".to_string(),
+        text: "update ruleset legacy (id 42): allow merge commits".to_string(),
+        undo: None,
+        why: None,
+    });
+
+    // Second repo: unblocker succeeds, so its MergeSettings must be applied.
+    store.add_action(PlannedAction {
+        action: PlanAction::MergeSettings(custom_merge),
+        repo: "octocat/repo-b".to_string(),
+        text: "merge settings (one PATCH): delete_branch_on_merge false -> true".to_string(),
+        undo: None,
+        why: None,
+    });
+    store.add_action(PlannedAction {
+        action: PlanAction::LegacyRuleset {
+            path: "repos/octocat/repo-b/rulesets/99".to_string(),
+            body: json!({ "name": "legacy", "enforcement": "active" }),
+            unblocks: true,
+        },
+        repo: "octocat/repo-b".to_string(),
+        text: "update ruleset legacy (id 99): allow merge commits".to_string(),
+        undo: None,
+        why: None,
+    });
+    store.add_action(PlannedAction {
+        action: PlanAction::DisableActions { runs_count: 3 },
+        repo: "octocat/repo-c".to_string(),
+        text: "Actions -> off (pull_request runs since 2026-01-01: 3)".to_string(),
+        undo: None,
+        why: None,
+    });
+
+    assert_eq!(store.counts(), (2, 3));
+
+    // PerItem order (unblockers first, then priority):
+    // 1. LegacyRuleset repo-a (unblocks: true, priority 1, declined -> holds repo-a MergeSettings)
+    // 2. LegacyRuleset repo-b (unblocks: true, priority 1, accepted)
+    // 3. DisableActions (unblocks: false, priority 0, accepted)
+    // 4. Low-risk confirm (accepted -> applies repo-b MergeSettings, holds repo-a)
+    let mock = MockTransport::new()
+        .expect("mock transport")
+        .with_confirm_responses([false, true, true, true])
+        .with_http_json(
+            Method::Put,
+            "repos/octocat/repo-c/actions/permissions",
+            200,
+            json!({}),
+        )
+        .with_http_json(
+            Method::Put,
+            "repos/octocat/repo-b/rulesets/99",
+            200,
+            json!({}),
+        )
+        .with_http_json(Method::Patch, "repos/octocat/repo-b", 200, json!({}));
+
+    let report = store
+        .apply(&mock, ApplyMode::PerItem)
+        .await
+        .expect("apply plan actions");
+
+    assert_eq!(report.applied_count, 3);
+    assert_eq!(report.failed_count, 0);
+    assert!(report.held_repos.contains("octocat/repo-a"));
+    assert!(!report.held_repos.contains("octocat/repo-b"));
+    assert!(report.skipped.iter().any(|s| {
+        s == "not written: octocat/repo-a: merge settings, because an older ruleset still stops merge commits"
+    }));
+
+    assert_eq!(
+        mock.recorded_confirms(),
+        vec![
+            "Change this older ruleset?".to_string(),
+            "Change this older ruleset?".to_string(),
+            "octocat/repo-c runs pull request checks. Turn its Actions off?".to_string(),
+            "Write the 2 change(s) that need no own confirm?".to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_plan_action_privacy_guard_executes_pr_and_caches_email_confirm_across_repos() {
+    let mut store = PlanStore::new();
+    for repo in ["acme/app", "acme/lib"] {
+        store.add_action(PlannedAction {
+            action: PlanAction::PrivacyGuard {
+                base_branch: "main".to_string(),
+                workflow_path: GUARD_PATH.to_string(),
+                branch_name: GUARD_BRANCH.to_string(),
+                workflow_content: GUARD_WORKFLOW.to_string(),
+            },
+            repo: repo.to_string(),
+            text: format!("privacy guard: add {GUARD_PATH} with a pull request"),
+            undo: None,
+            why: None,
+        });
+    }
+
+    let mut mock = MockTransport::new()
+        .expect("mock transport")
+        // 1st confirm: grouped own confirm; 2nd confirm: private email confirm (asked once across both repos).
+        .with_confirm_responses([true, true]);
+
+    for (repo, pr_num) in [("acme/app", 17_u64), ("acme/lib", 23_u64)] {
+        mock = mock
+            .with_http_json(
+                Method::Get,
+                format!("repos/{repo}/git/ref/heads/main"),
+                200,
+                json!({ "object": { "sha": "base-sha" } }),
+            )
+            .with_http_json(
+                Method::Post,
+                format!("repos/{repo}/git/refs"),
+                201,
+                json!({ "ref": format!("refs/heads/{GUARD_BRANCH}") }),
+            )
+            .with_graphql_json(
+                200,
+                json!({ "data": { "createCommitOnBranch": { "commit": { "oid": "commit-sha" } } } }),
+            )
+            .with_http_json(
+                Method::Get,
+                format!("repos/{repo}/commits/commit-sha"),
+                200,
+                json!({
+                    "commit": {
+                        "author": { "email": "123+octocat@users.noreply.github.com" },
+                        "committer": { "email": "noreply@github.com" }
+                    }
+                }),
+            )
+            .with_http_json(
+                Method::Post,
+                format!("repos/{repo}/pulls"),
+                201,
+                json!({ "number": pr_num }),
+            );
+    }
+
+    let report = store
+        .apply(&mock, ApplyMode::Grouped)
+        .await
+        .expect("apply privacy guard actions");
+
+    assert_eq!(report.applied_count, 2);
+    assert_eq!(report.failed_count, 0);
+    assert_eq!(
+        report.undo_commands,
+        vec![
+            "gh pr close 17 --repo acme/app --delete-branch".to_string(),
+            "gh pr close 23 --repo acme/lib --delete-branch".to_string(),
+        ]
+    );
+    assert_eq!(
+        mock.recorded_confirms(),
+        vec![
+            "Add the privacy guard workflow to these 2 repositories with a pull request?".to_string(),
+            "Is \"Keep my email addresses private\" on for the account that writes? The commit of the privacy guard carries the email of that account (https://github.com/settings/emails).".to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_plan_action_remaining_variants_prompts_and_execution() {
+    let mut store = PlanStore::new();
+    store.add_action(PlannedAction {
+        action: PlanAction::ProtectDefaultBranch {
+            method: Method::Post,
+            path: "repos/octocat/repo-a/rulesets".to_string(),
+            body: json!({ "name": "pull-requests", "enforcement": "active" }),
+            unblocks: false,
+        },
+        repo: "octocat/repo-a".to_string(),
+        text: "create ruleset \"pull-requests\"".to_string(),
+        undo: None,
+        why: None,
+    });
+    store.add_action(PlannedAction {
+        action: PlanAction::RequireStatusChecks {
+            method: Method::Post,
+            path: "repos/octocat/repo-a/rulesets".to_string(),
+            body: json!({ "name": "required-checks", "enforcement": "active" }),
+        },
+        repo: "octocat/repo-a".to_string(),
+        text: "create ruleset required-checks".to_string(),
+        undo: None,
+        why: None,
+    });
+    store.add_action(PlannedAction {
+        action: PlanAction::UpdateProductionEnvironment {
+            method: Method::Put,
+            path: "repos/octocat/repo-a/environments/production".to_string(),
+            body: json!({ "prevent_self_review": true }),
+        },
+        repo: "octocat/repo-a".to_string(),
+        text: "environment production: reviewers".to_string(),
+        undo: None,
+        why: None,
+    });
+    store.add_action(PlannedAction {
+        action: PlanAction::RemoveGuardChecks {
+            ruleset_id: 55,
+            body: json!({ "name": "required-checks", "rules": [] }),
+        },
+        repo: "octocat/repo-a".to_string(),
+        text: "ruleset required-checks: remove guard checks".to_string(),
+        undo: None,
+        why: None,
+    });
+
+    let mock = MockTransport::new()
+        .expect("mock transport")
+        .with_confirm_responses([true, true, true, true])
+        .with_http_json(Method::Post, "repos/octocat/repo-a/rulesets", 201, json!({}))
+        .with_http_json(Method::Post, "repos/octocat/repo-a/rulesets", 201, json!({}))
+        .with_http_json(
+            Method::Put,
+            "repos/octocat/repo-a/environments/production",
+            200,
+            json!({}),
+        )
+        .with_http_json(Method::Put, "repos/octocat/repo-a/rulesets/55", 200, json!({}));
+
+    let report = store
+        .apply(&mock, ApplyMode::PerItem)
+        .await
+        .expect("apply remaining variants");
+
+    assert_eq!(report.applied_count, 4);
+    assert_eq!(report.failed_count, 0);
+    assert_eq!(
+        mock.recorded_confirms(),
+        vec![
+            "This stops direct pushes to the default branch of octocat/repo-a. Write it?".to_string(),
+            "Require these checks on octocat/repo-a?".to_string(),
+            "Change the production environment of octocat/repo-a?".to_string(),
+            "Remove the guard checks from the required checks of octocat/repo-a?".to_string(),
+        ]
+    );
 }

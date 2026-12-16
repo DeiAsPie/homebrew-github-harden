@@ -5,10 +5,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use github_harden::checks::GUARD_WORKFLOW;
 use github_harden::inspector::{
-    format_audit_output, InspectorConfig, RepoInspector, DEFAULT_MAX_CONCURRENT_REPOS,
-    DEFAULT_MAX_IN_FLIGHT_HTTP,
+    format_audit_output, push_protection_body, InspectorConfig, RepoInspector, WorkflowPermissions,
+    DEFAULT_MAX_CONCURRENT_REPOS, DEFAULT_MAX_IN_FLIGHT_HTTP,
 };
-use github_harden::plan_store::PlanMethod;
+use github_harden::plan_store::ApplyMode;
 use github_harden::rulesets::{build_ruleset_body, CHECKS_RULESET, PR_RULESET, STANDARD_RULESETS};
 use github_harden::transport::{
     ApiRequest, ApiResponse, CommandOutput, Method, MockTransport, Transport, TransportError,
@@ -1216,7 +1216,7 @@ async fn test_inspector_plans_rulesets_checks_and_privacy_guard_end_to_end() {
         "expected required checks ruleset plan, got: {records:?}"
     );
     assert!(
-        records.iter().any(|r| r.method == PlanMethod::Guard),
+        records.iter().any(|r| r.method.is_none()),
         "expected privacy guard PR plan, got: {records:?}"
     );
     let env_records: Vec<_> = records
@@ -1328,5 +1328,166 @@ async fn test_collect_via_rest_reports_non_404_branch_error() {
             .iter()
             .any(|r| r == "acme/branch-err: cannot read branch main: Internal Server Error"),
         "expected non-404 branch error to be surfaced, got: {reports:?}"
+    );
+}
+
+#[test]
+fn test_inspector_owns_workflow_permissions_and_push_protection_defaults() {
+    let wf = WorkflowPermissions::default();
+    assert_eq!(wf.default_workflow_permissions, "read");
+    assert!(!wf.can_approve_pull_request_reviews);
+
+    assert_eq!(
+        push_protection_body(),
+        json!({
+            "security_and_analysis": {
+                "secret_scanning": { "status": "enabled" },
+                "secret_scanning_push_protection": { "status": "enabled" }
+            }
+        })
+    );
+}
+
+#[tokio::test]
+async fn test_inspector_sha_pinning_and_immutable_releases_use_own_http_prompt_and_priority() {
+    let full_name = "acme/sha-test";
+    let mut repo = repo_json(full_name, true, "User");
+    repo["allow_forking"] = json!(false);
+    repo["fork"] = json!(true);
+
+    let mock = MockTransport::new()
+        .expect("mock transport")
+        .with_http_json(Method::Get, format!("repos/{full_name}"), 200, repo)
+        .with_graphql_json(
+            200,
+            json!({
+                "data": {
+                    "repository": {
+                        "isPrivate": true,
+                        "allowForking": false,
+                        "defaultBranchRef": null,
+                        "dependabotYml": null,
+                        "dependabotYaml": null,
+                        "securityRoot": null,
+                        "securityGithub": null,
+                        "securityDocs": null,
+                        "depReview": null,
+                        "coGithub": null,
+                        "coRoot": null,
+                        "coDocs": null,
+                        "workflows": null
+                    }
+                }
+            }),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/actions/permissions"),
+            200,
+            json!({ "enabled": true, "sha_pinning_required": false }),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/actions/permissions/workflow"),
+            200,
+            json!({ "default_workflow_permissions": "read", "can_approve_pull_request_reviews": false }),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/actions/permissions/fork-pr-workflows-private-repos"),
+            200,
+            json!({ "run_workflows_from_fork_pull_requests": false }),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/actions/permissions/fork-pr-workflows-private-repos"),
+            200,
+            json!({ "run_workflows_from_fork_pull_requests": false }),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/environments?per_page=100"),
+            200,
+            json!({ "environments": [] }),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/hash-algorithm"),
+            200,
+            json!({ "hash_algorithm": "sha256" }),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/immutable-releases"),
+            200,
+            json!({ "enabled": false }),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/vulnerability-alerts"),
+            204,
+            json!({}),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/automated-security-fixes"),
+            200,
+            json!({ "enabled": true }),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/branches/main/protection"),
+            404,
+            json!({ "message": "Branch not protected" }),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/actions/workflows?per_page=100"),
+            200,
+            json!({ "workflows": [] }),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/contents/.github/workflows/privacy-guard.yml"),
+            404,
+            json!({ "message": "Not Found" }),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/pulls?state=open&head=acme:github-harden/privacy-guard"),
+            200,
+            json!([]),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/pulls?state=closed&sort=updated&direction=desc&per_page=100"),
+            200,
+            json!([]),
+        );
+    let mock = compliant_rulesets_fixtures(mock, full_name, 0, false);
+
+    let inspector = RepoInspector::new(InspectorConfig::default());
+    let result = inspector
+        .inspect_repos(&mock, &[full_name.to_string()])
+        .await
+        .expect("inspect repo");
+
+    assert_eq!(result.store.counts(), (0, 2));
+
+    let apply_mock = MockTransport::new()
+        .expect("apply mock")
+        .with_confirm_responses([false, false]);
+    let report = result
+        .store
+        .apply(&apply_mock, ApplyMode::PerItem)
+        .await
+        .expect("apply");
+    assert_eq!(report.applied_count, 0);
+    assert_eq!(
+        apply_mock.recorded_confirms(),
+        vec![
+            format!("Apply change for {full_name}?"),
+            format!("Apply change for {full_name}?"),
+        ]
     );
 }

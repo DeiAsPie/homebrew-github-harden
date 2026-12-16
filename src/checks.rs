@@ -3,159 +3,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Map, Value};
 
 use crate::fetcher::{api_error_message, fetch_raw_repo_file, RawFileResult};
-use crate::plan_store::{PlanMethod, PlanRecord, PlanStore};
-use crate::policy::strict_required_status_checks_policy;
+use crate::plan_store::{PlanAction, PlanStore, PlannedAction};
 use crate::rulesets::{
-    build_ruleset_body, diff_standard_shape, keep_wider_include, CHECKS_RULESET,
+    build_ruleset_body, diff_standard_shape, keep_wider_include,
+    strict_required_status_checks_policy, CHECKS_RULESET,
 };
 use crate::transport::{ApiRequest, Method, Transport, TransportError};
 
-pub const GUARD_PATH: &str = ".github/workflows/privacy-guard.yml";
-pub const GUARD_BRANCH: &str = "github-harden/privacy-guard";
+pub use crate::plan_store::{GUARD_BRANCH, GUARD_PATH, GUARD_WORKFLOW};
 pub const GITHUB_ACTIONS_APP_ID: u64 = 15368;
 pub const GUARD_CHECK_NAMES: [&str; 2] = ["guard-noreply-email", "guard-no-write-all"];
-
-pub const GUARD_WORKFLOW: &str = r#"# Written by github-harden. Do not edit: github-harden compares this text.
-# pull_request_target takes this workflow from the base branch, so a pull request cannot change its own check.
-# No checkout and no action: the jobs only read the pull request through the API. Nothing from it runs.
-name: privacy-guard
-
-on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, edited]
-
-permissions:
-  contents: read
-  pull-requests: read
-
-jobs:
-  guard-noreply-email:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    env:
-      GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
-      PR: ${{ github.event.pull_request.number }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-    steps:
-      - name: Each commit uses noreply emails
-        shell: bash
-        run: |
-          set -euo pipefail
-          pull=$(gh api "repos/$REPO/pulls/$PR" --jq '"\(.commits) \(.head.sha)"')
-          read -r total head <<<"$pull"
-          if [[ "$head" != "$HEAD_SHA" ]]; then
-            echo "::error::the head of the pull request moved: the run of the new head checks it"
-            exit 1
-          fi
-          # The log of a public repository is public: print short commit IDs only, never an address.
-          rows=$(gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" --jq '
-            def ok: (. // "" | ascii_downcase) | endswith("@users.noreply.github.com") or . == "noreply@github.com";
-            def trailers_ok: [(.commit.message // "") | ascii_downcase | split("\n")[] | select(test("^[ \\t]*[a-z0-9-]+-by:"))
-              | scan("[^ \\t\\r<>(),;:\"]+@[^ \\t\\r<>(),;:\"]+") | sub("\\.+$"; "") | select(test("^[^@]+@[^@]+\\.[^@]+$"))]
-              | all(test("@users\\.noreply\\.github\\.com$|^(noreply|no-reply)@|^support@github\\.com$"));
-            .[] | "\(.sha[0:12]) \((.commit.author.email | ok) and (.commit.committer.email | ok) and trailers_ok)"')
-          count=$(grep -c . <<<"$rows" || true)
-          if [[ "$count" != "$total" ]]; then
-            echo "::error::read $count of $total commits (the API stops at 250): split the pull request"
-            exit 1
-          fi
-          bad=$(awk '$2 != "true" {print $1}' <<<"$rows")
-          if [[ -n "$bad" ]]; then
-            echo "::error::an author, committer or -by: trailer email is not a noreply address, in these commits:"
-            echo "$bad"
-            echo "Set your email to the noreply address on https://github.com/settings/emails, or remove the address from"
-            echo "the trailer line, then make the commits again."
-            exit 1
-          fi
-          echo "$total commit(s) use noreply addresses"
-
-  guard-no-write-all:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    env:
-      GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
-      PR: ${{ github.event.pull_request.number }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-    steps:
-      - name: The guard stays, and no workflow asks for all write permissions
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Without this file no check runs: a pull request must not change, delete or rename it.
-          guard=.github/workflows/privacy-guard.yml
-          pull=$(gh api "repos/$REPO/pulls/$PR" --jq '"\(.changed_files) \(.head.sha)"')
-          read -r total head <<<"$pull"
-          if [[ "$head" != "$HEAD_SHA" ]]; then
-            echo "::error::the head of the pull request moved: the run of the new head checks it"
-            exit 1
-          fi
-          rows=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '
-            .[] | .status != "added" and ([.filename, .previous_filename] | any(. == ".github/workflows/privacy-guard.yml"))')
-          count=$(grep -c . <<<"$rows" || true)
-          if [[ "$count" != "$total" ]]; then
-            echo "::error::read $count of $total changed files (the API stops at 3000): split the pull request"
-            exit 1
-          fi
-          if grep -qx true <<<"$rows"; then
-            echo "::error::this pull request changes, deletes or renames $guard"
-            echo "To do that on purpose, first remove the two guard checks from the required checks."
-            exit 1
-          fi
-          dir=.github/workflows
-          if ! list=$(gh api "repos/$REPO/contents/$dir?ref=$HEAD_SHA" 2>/dev/null); then
-            if [[ "$(jq -r '"\(.status) \(.message)"' <<<"$list")" == "404 Not Found" ]]; then
-              echo "no workflow folder"
-              exit 0
-            fi
-            echo "::error::cannot read $dir"
-            exit 1
-          fi
-          files=$(jq -r '.[] | select(.type != "dir" and (.name | test("\\.ya?ml$"; "i"))) | "\(.type) \(.name | @uri)"' <<<"$list")
-          failed=0
-          if ! command -v python3 >/dev/null 2>&1 || ! python3 -I -c 'import yaml' >/dev/null 2>&1; then
-            echo "::error::python3 with PyYAML is required to check workflow permissions"
-            exit 1
-          fi
-          # NOTE: one API call for each workflow file: a repository with hundreds of workflows can reach the rate limit
-          # of the token or the job timeout. Upgrade: one GraphQL query for the folder at the head commit.
-          while read -r type name; do
-            [[ -n "$name" ]] || continue
-            if [[ "$type" != file ]]; then
-              echo "::error::$dir/$name is not a regular file"
-              failed=1
-              continue
-            fi
-            text=$(gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/$dir/$name?ref=$HEAD_SHA")
-            rc=0
-            python3 -I -c '
-          import sys, yaml
-          try:
-              doc = yaml.safe_load(sys.stdin)
-          except yaml.YAMLError:
-              sys.exit(2)
-          if not isinstance(doc, dict):
-              sys.exit(0)
-          perms = [doc.get("permissions")]
-          jobs = doc.get("jobs")
-          if isinstance(jobs, dict):
-              for j in jobs.values():
-                  if isinstance(j, dict):
-                      perms.append(j.get("permissions"))
-          if any(p == "write-all" for p in perms):
-              sys.exit(1)
-          ' <<<"$text" || rc=$?
-            if ((rc == 1)); then
-              echo "::error::$dir/$name asks for all write permissions: give each job only the permissions that it needs"
-              failed=1
-            elif ((rc != 0)); then
-              echo "::error::$dir/$name is not valid YAML"
-              failed=1
-            fi
-          done <<<"$files"
-          exit "$failed"
-"#;
 
 #[derive(Debug, Clone)]
 pub struct ChecksContext {
@@ -294,19 +151,17 @@ fn remove_repo_guard_checks(
 
     if let Some(id) = found.get("id").and_then(Value::as_u64) {
         let names = existing_names.join(", ");
-        store.add(PlanRecord {
-            priority: 12,
-            own: 12,
-            method: PlanMethod::Http(Method::Put),
-            path: format!("repos/{repo}/rulesets/{id}"),
-            body: Some(body),
+        store.add_action(PlannedAction {
+            action: PlanAction::RemoveGuardChecks {
+                ruleset_id: id,
+                body,
+            },
+            repo: repo.to_string(),
             text: format!(
                 "ruleset {CHECKS_RULESET}: remove the required checks {names}{none_suffix}: {GUARD_PATH} {why}"
             ),
-            repo: repo.to_string(),
             undo: None,
             why: Some(format!("{GUARD_PATH} {why}")),
-            unblocks: false,
         });
         return true;
     }
@@ -540,17 +395,17 @@ pub async fn plan_repo_checks(
                                     ),
                                 );
                             } else {
-                                store.add(PlanRecord {
-                                    priority: 11,
-                                    own: 11,
-                                    method: PlanMethod::Guard,
-                                    path: format!("repos/{repo}/contents/{GUARD_PATH}"),
-                                    body: Some(Value::String(branch.clone())),
-                                    text: format!("privacy guard: add {GUARD_PATH} with a pull request"),
+                                store.add_action(PlannedAction {
+                                    action: PlanAction::PrivacyGuard {
+                                        base_branch: branch.clone(),
+                                        workflow_path: GUARD_PATH.to_string(),
+                                        branch_name: GUARD_BRANCH.to_string(),
+                                        workflow_content: GUARD_WORKFLOW.to_string(),
+                                    },
                                     repo: repo.to_string(),
+                                    text: format!("privacy guard: add {GUARD_PATH} with a pull request"),
                                     undo: None,
                                     why: None,
-                                    unblocks: false,
                                 });
                             }
                         }
@@ -697,17 +552,16 @@ pub async fn plan_repo_checks(
     );
 
     let Some(existing) = found else {
-        store.add(PlanRecord {
-            priority: 3,
-            own: 3,
-            method: PlanMethod::Http(Method::Post),
-            path: format!("repos/{repo}/rulesets"),
-            body: Some(body),
-            text: format!("create ruleset {CHECKS_RULESET}: require {names_str}{from}"),
+        store.add_action(PlannedAction {
+            action: PlanAction::RequireStatusChecks {
+                method: Method::Post,
+                path: format!("repos/{repo}/rulesets"),
+                body,
+            },
             repo: repo.to_string(),
+            text: format!("create ruleset {CHECKS_RULESET}: require {names_str}{from}"),
             undo: None,
             why: None,
-            unblocks: false,
         });
         return Ok(());
     };
@@ -715,17 +569,16 @@ pub async fn plan_repo_checks(
     if let Some(diff) = diff_checks_ruleset(existing, &body) {
         if let Some(id) = existing.get("id").and_then(Value::as_u64) {
             let put_body = keep_wider_include(existing, body);
-            store.add(PlanRecord {
-                priority: 3,
-                own: 3,
-                method: PlanMethod::Http(Method::Put),
-                path: format!("repos/{repo}/rulesets/{id}"),
-                body: Some(put_body),
-                text: format!("update ruleset {CHECKS_RULESET} (id {id}): {diff}"),
+            store.add_action(PlannedAction {
+                action: PlanAction::RequireStatusChecks {
+                    method: Method::Put,
+                    path: format!("repos/{repo}/rulesets/{id}"),
+                    body: put_body,
+                },
                 repo: repo.to_string(),
+                text: format!("update ruleset {CHECKS_RULESET} (id {id}): {diff}"),
                 undo: None,
                 why: None,
-                unblocks: false,
             });
         }
     }
