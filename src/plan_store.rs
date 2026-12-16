@@ -257,32 +257,32 @@ pub enum PlanAction {
 }
 
 impl PlanAction {
-    pub fn is_own(&self) -> bool {
+    fn action_meta(&self) -> (u32, bool, u8) {
         match self {
-            Self::MergeSettings(_) | Self::LowRiskHttp { .. } => false,
-            Self::DisableActions { runs_count } => *runs_count > 0,
-            Self::LegacyRuleset { .. }
-            | Self::ProtectDefaultBranch { .. }
-            | Self::RequireStatusChecks { .. }
-            | Self::UpdateProductionEnvironment { .. }
-            | Self::PrivacyGuard { .. }
-            | Self::RemoveGuardChecks { .. }
-            | Self::OwnHttp { .. } => true,
+            Self::DisableActions { runs_count } => {
+                let own = *runs_count > 0;
+                (0, own, u8::from(own))
+            }
+            Self::LegacyRuleset { .. } => (1, true, 1),
+            Self::ProtectDefaultBranch { .. } => (2, true, 2),
+            Self::RequireStatusChecks { .. } => (3, true, 3),
+            Self::UpdateProductionEnvironment { .. } => (7, true, 7),
+            Self::MergeSettings(_) => (10, false, 0),
+            Self::PrivacyGuard { .. } => (11, true, 11),
+            Self::RemoveGuardChecks { .. } => (12, true, 12),
+            Self::LowRiskHttp { priority, .. } => (*priority, false, 0),
+            Self::OwnHttp { priority, .. } => {
+                (*priority, true, u8::try_from(*priority).unwrap_or(1))
+            }
         }
     }
 
+    pub fn is_own(&self) -> bool {
+        self.action_meta().1
+    }
+
     pub fn priority(&self) -> u32 {
-        match self {
-            Self::DisableActions { .. } => 0,
-            Self::LegacyRuleset { .. } => 1,
-            Self::ProtectDefaultBranch { .. } => 2,
-            Self::RequireStatusChecks { .. } => 3,
-            Self::UpdateProductionEnvironment { .. } => 7,
-            Self::MergeSettings(_) => 10,
-            Self::PrivacyGuard { .. } => 11,
-            Self::RemoveGuardChecks { .. } => 12,
-            Self::LowRiskHttp { priority, .. } | Self::OwnHttp { priority, .. } => *priority,
-        }
+        self.action_meta().0
     }
 
     pub fn unblocks(&self) -> bool {
@@ -397,20 +397,10 @@ impl PlanAction {
             } => (Some(*method), path.clone(), body.clone()),
         };
 
-        let own = match self {
-            Self::MergeSettings(_) | Self::LowRiskHttp { .. } => 0,
-            Self::DisableActions { runs_count } => u8::from(*runs_count > 0),
-            Self::LegacyRuleset { .. } => 1,
-            Self::ProtectDefaultBranch { .. } => 2,
-            Self::RequireStatusChecks { .. } => 3,
-            Self::UpdateProductionEnvironment { .. } => 7,
-            Self::PrivacyGuard { .. } => 11,
-            Self::RemoveGuardChecks { .. } => 12,
-            Self::OwnHttp { priority, .. } => u8::try_from(*priority).unwrap_or(1),
-        };
+        let (priority, _, own) = self.action_meta();
 
         PlanRecord {
-            priority: self.priority(),
+            priority,
             own,
             method,
             path,
@@ -545,32 +535,12 @@ impl PlanStore {
         self.reports = reports;
     }
 
-    fn entry_is_own(&self, idx: usize) -> bool {
-        self.actions[idx].is_own()
-    }
-
-    fn entry_priority(&self, idx: usize) -> u32 {
-        self.actions[idx].priority()
-    }
-
-    fn entry_unblocks(&self, idx: usize) -> bool {
-        self.actions[idx].unblocks()
-    }
-
-    fn entry_is_merge_settings(&self, idx: usize) -> bool {
-        self.actions[idx].is_merge_settings()
-    }
-
-    fn entry_confirmation_prompt(&self, idx: usize, repo_count: usize) -> String {
-        self.actions[idx].confirmation_prompt(&self.records[idx].repo, repo_count)
-    }
-
     /// Returns `(low_count, own_count)`.
     pub fn counts(&self) -> (usize, usize) {
         let mut low = 0;
         let mut own = 0;
         for idx in 0..self.records.len() {
-            if self.entry_is_own(idx) {
+            if self.actions[idx].is_own() {
                 own += 1;
             } else {
                 low += 1;
@@ -585,7 +555,7 @@ impl PlanStore {
         let mut groups: Vec<PlanGroup> = Vec::new();
 
         for (idx, rec) in self.records.iter().enumerate() {
-            let is_own = self.entry_is_own(idx);
+            let is_own = self.actions[idx].is_own();
             let key = normalize_group_key(&rec.text);
             if let Some(&group_idx) = seen.get(&(is_own, key.clone())) {
                 let group = &mut groups[group_idx];
@@ -641,7 +611,9 @@ impl PlanStore {
                     if !group.is_own {
                         continue;
                     }
-                    let prompt = self.entry_confirmation_prompt(group.indices[0], group.repos.len());
+                    let first = group.indices[0];
+                    let prompt = self.actions[first]
+                        .confirmation_prompt(&self.records[first].repo, group.repos.len());
                     if transport.confirm(&prompt).await? {
                         for idx in group.indices {
                             accepted[idx] = true;
@@ -659,7 +631,7 @@ impl PlanStore {
                     } else {
                         push_skipped_record(rec, &mut report.skipped);
                     }
-                    if self.entry_unblocks(idx) {
+                    if self.actions[idx].unblocks() {
                         report.held_repos.insert(rec.repo.clone());
                     }
                 }
@@ -676,7 +648,7 @@ impl PlanStore {
                 let own_order = self.sorted_indices(true);
                 for idx in own_order {
                     let rec = &self.records[idx];
-                    let prompt = self.entry_confirmation_prompt(idx, 1);
+                    let prompt = self.actions[idx].confirmation_prompt(&rec.repo, 1);
                     let confirmed = transport.confirm(&prompt).await?;
                     if confirmed {
                         if self.execute_entry(transport, idx, &mut report, &mut guard_email_confirmed).await? {
@@ -685,7 +657,7 @@ impl PlanStore {
                     } else {
                         push_skipped_record(rec, &mut report.skipped);
                     }
-                    if self.entry_unblocks(idx) {
+                    if self.actions[idx].unblocks() {
                         report.held_repos.insert(rec.repo.clone());
                     }
                 }
@@ -712,10 +684,10 @@ impl PlanStore {
 
     fn sorted_indices(&self, own_tier: bool) -> Vec<usize> {
         let mut indices: Vec<usize> = (0..self.records.len())
-            .filter(|&idx| self.entry_is_own(idx) == own_tier)
+            .filter(|&idx| self.actions[idx].is_own() == own_tier)
             .collect();
         indices.sort_by_key(|&idx| {
-            (!self.entry_unblocks(idx), self.entry_priority(idx), idx)
+            (!self.actions[idx].unblocks(), self.actions[idx].priority(), idx)
         });
         indices
     }
@@ -728,7 +700,7 @@ impl PlanStore {
     ) -> Result<(), TransportError> {
         for idx in self.sorted_indices(false) {
             let rec = &self.records[idx];
-            if self.entry_is_merge_settings(idx) && report.held_repos.contains(&rec.repo) {
+            if self.actions[idx].is_merge_settings() && report.held_repos.contains(&rec.repo) {
                 push_unique(
                     &mut report.skipped,
                     format!(
@@ -739,7 +711,7 @@ impl PlanStore {
                 continue;
             }
             let ok = self.execute_entry(transport, idx, report, guard_email_confirmed).await?;
-            if !ok && self.entry_unblocks(idx) {
+            if !ok && self.actions[idx].unblocks() {
                 report.held_repos.insert(rec.repo.clone());
             }
         }
@@ -763,12 +735,14 @@ impl PlanStore {
         {
             return send_guard_with_email_confirm(
                 transport,
-                &rec.repo,
-                &rec.text,
-                base_branch,
-                workflow_path,
-                branch_name,
-                workflow_content,
+                &GuardRequest {
+                    full: &rec.repo,
+                    text: &rec.text,
+                    base: base_branch,
+                    workflow_path,
+                    branch_name,
+                    workflow_content,
+                },
                 report,
                 guard_email_confirmed,
             )
@@ -906,18 +880,29 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-#[allow(clippy::too_many_arguments)]
+struct GuardRequest<'a> {
+    full: &'a str,
+    text: &'a str,
+    base: &'a str,
+    workflow_path: &'a str,
+    branch_name: &'a str,
+    workflow_content: &'a str,
+}
+
 async fn send_guard_with_email_confirm(
     transport: &dyn Transport,
-    full: &str,
-    text: &str,
-    base: &str,
-    workflow_path: &str,
-    branch_name: &str,
-    workflow_content: &str,
+    req: &GuardRequest<'_>,
     report: &mut ApplyReport,
     email_confirmed: &mut Option<bool>,
 ) -> Result<bool, TransportError> {
+    let GuardRequest {
+        full,
+        text,
+        base,
+        workflow_path,
+        branch_name,
+        workflow_content,
+    } = *req;
     let confirmed = match *email_confirmed {
         Some(val) => val,
         None => {
