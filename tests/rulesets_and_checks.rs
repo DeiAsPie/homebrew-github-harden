@@ -616,13 +616,13 @@ async fn test_send_guard_asks_private_email_confirm_once_across_multiple_repos()
         mock = mock
             .with_http_json(
                 Method::Get,
-                &format!("repos/{repo}/git/ref/heads/main"),
+                format!("repos/{repo}/git/ref/heads/main"),
                 200,
                 json!({ "object": { "sha": "base123" } }),
             )
             .with_http_json(
                 Method::Post,
-                &format!("repos/{repo}/git/refs"),
+                format!("repos/{repo}/git/refs"),
                 201,
                 json!({ "ref": "refs/heads/github-harden/privacy-guard", "object": { "sha": "base123" } }),
             )
@@ -632,13 +632,13 @@ async fn test_send_guard_asks_private_email_confirm_once_across_multiple_repos()
             )
             .with_http_json(
                 Method::Get,
-                &format!("repos/{repo}/commits/commit456"),
+                format!("repos/{repo}/commits/commit456"),
                 200,
                 json!({ "commit": { "author": { "email": "123+alice@users.noreply.github.com" }, "committer": { "email": "noreply@github.com" } } }),
             )
             .with_http_json(
                 Method::Post,
-                &format!("repos/{repo}/pulls"),
+                format!("repos/{repo}/pulls"),
                 201,
                 json!({ "number": 8 }),
             );
