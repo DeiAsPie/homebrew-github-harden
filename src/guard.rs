@@ -78,6 +78,16 @@ pub async fn send_guard(
     rec: &PlanRecord,
     report: &mut ApplyReport,
 ) -> Result<bool, TransportError> {
+    let mut email_confirmed = None;
+    send_guard_with_email_confirm(transport, rec, report, &mut email_confirmed).await
+}
+
+pub(crate) async fn send_guard_with_email_confirm(
+    transport: &dyn Transport,
+    rec: &PlanRecord,
+    report: &mut ApplyReport,
+    email_confirmed: &mut Option<bool>,
+) -> Result<bool, TransportError> {
     let full = &rec.repo;
     let base = rec
         .body
@@ -86,10 +96,17 @@ pub async fn send_guard(
         .unwrap_or("main");
     let text = &rec.text;
 
-    if !transport
-        .confirm("Is \"Keep my email addresses private\" on for the account that writes? The commit of the privacy guard carries the email of that account (https://github.com/settings/emails).")
-        .await?
-    {
+    let confirmed = match *email_confirmed {
+        Some(val) => val,
+        None => {
+            let val = transport
+                .confirm("Is \"Keep my email addresses private\" on for the account that writes? The commit of the privacy guard carries the email of that account (https://github.com/settings/emails).")
+                .await?;
+            *email_confirmed = Some(val);
+            val
+        }
+    };
+    if !confirmed {
         guard_failed(
             report,
             full,

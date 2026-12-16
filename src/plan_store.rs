@@ -188,6 +188,7 @@ impl PlanStore {
         mode: ApplyMode,
     ) -> Result<ApplyReport, TransportError> {
         let mut report = ApplyReport::default();
+        let mut guard_email_confirmed: Option<bool> = None;
         let (low_count, _) = self.counts();
 
         match mode {
@@ -218,7 +219,7 @@ impl PlanStore {
                 for idx in own_order {
                     let rec = &self.records[idx];
                     if accepted[idx] {
-                        if self.execute_record(transport, rec, &mut report).await? {
+                        if self.execute_record(transport, rec, &mut report, &mut guard_email_confirmed).await? {
                             continue;
                         }
                     } else {
@@ -230,7 +231,7 @@ impl PlanStore {
                 }
 
                 if do_low {
-                    self.apply_low_records(transport, &mut report).await?;
+                    self.apply_low_records(transport, &mut report, &mut guard_email_confirmed).await?;
                 } else {
                     for idx in self.sorted_indices(false) {
                         push_skipped_record(&self.records[idx], &mut report.skipped);
@@ -244,7 +245,7 @@ impl PlanStore {
                     let prompt = own_question(rec, 1);
                     let confirmed = transport.confirm(&prompt).await?;
                     if confirmed {
-                        if self.execute_record(transport, rec, &mut report).await? {
+                        if self.execute_record(transport, rec, &mut report, &mut guard_email_confirmed).await? {
                             continue;
                         }
                     } else {
@@ -262,7 +263,7 @@ impl PlanStore {
                         ))
                         .await?
                     {
-                        self.apply_low_records(transport, &mut report).await?;
+                        self.apply_low_records(transport, &mut report, &mut guard_email_confirmed).await?;
                     } else {
                         for idx in self.sorted_indices(false) {
                             push_skipped_record(&self.records[idx], &mut report.skipped);
@@ -294,6 +295,7 @@ impl PlanStore {
         &self,
         transport: &dyn Transport,
         report: &mut ApplyReport,
+        guard_email_confirmed: &mut Option<bool>,
     ) -> Result<(), TransportError> {
         for idx in self.sorted_indices(false) {
             let rec = &self.records[idx];
@@ -307,7 +309,7 @@ impl PlanStore {
                 );
                 continue;
             }
-            let ok = self.execute_record(transport, rec, report).await?;
+            let ok = self.execute_record(transport, rec, report, guard_email_confirmed).await?;
             if !ok && rec.unblocks {
                 report.held_repos.insert(rec.repo.clone());
             }
@@ -320,11 +322,18 @@ impl PlanStore {
         transport: &dyn Transport,
         rec: &PlanRecord,
         report: &mut ApplyReport,
+        guard_email_confirmed: &mut Option<bool>,
     ) -> Result<bool, TransportError> {
         let method = match rec.method {
             PlanMethod::Http(m) => m,
             PlanMethod::Guard => {
-                return crate::guard::send_guard(transport, rec, report).await;
+                return crate::guard::send_guard_with_email_confirm(
+                    transport,
+                    rec,
+                    report,
+                    guard_email_confirmed,
+                )
+                .await;
             }
         };
 

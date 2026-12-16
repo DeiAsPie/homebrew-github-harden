@@ -585,3 +585,70 @@ async fn test_send_guard_creates_pr_and_reports_single_skipped_reason_on_failure
         fail_report.skipped[0]
     );
 }
+
+#[tokio::test]
+async fn test_send_guard_asks_private_email_confirm_once_across_multiple_repos() {
+    let mut store = PlanStore::new();
+    for repo in ["acme/one", "acme/two"] {
+        store.add(PlanRecord {
+            repo: repo.to_string(),
+            method: PlanMethod::Guard,
+            path: repo.to_string(),
+            body: Some(json!("main")),
+            text: "privacy guard: add .github/workflows/privacy-guard.yml with a pull request"
+                .to_string(),
+            why: Some("needs noreply guard".to_string()),
+            own: 11,
+            priority: 6,
+            unblocks: false,
+            undo: None,
+        });
+    }
+
+    // Only 2 confirm responses provided:
+    // 1) "Add the privacy guard workflow to these 2 repositories with a pull request?"
+    // 2) "Is \"Keep my email addresses private\" on for the account that writes? ..."
+    // A second per-repo email confirm would fall back to false and fail acme/two.
+    let mut mock = MockTransport::new()
+        .expect("guard once mock")
+        .with_confirm_responses([true, true]);
+    for repo in ["acme/one", "acme/two"] {
+        mock = mock
+            .with_http_json(
+                Method::Get,
+                &format!("repos/{repo}/git/ref/heads/main"),
+                200,
+                json!({ "object": { "sha": "base123" } }),
+            )
+            .with_http_json(
+                Method::Post,
+                &format!("repos/{repo}/git/refs"),
+                201,
+                json!({ "ref": "refs/heads/github-setup/privacy-guard", "object": { "sha": "base123" } }),
+            )
+            .with_graphql_json(
+                200,
+                json!({ "data": { "createCommitOnBranch": { "commit": { "oid": "commit456" } } } }),
+            )
+            .with_http_json(
+                Method::Get,
+                &format!("repos/{repo}/commits/commit456"),
+                200,
+                json!({ "commit": { "author": { "email": "123+alice@users.noreply.github.com" }, "committer": { "email": "noreply@github.com" } } }),
+            )
+            .with_http_json(
+                Method::Post,
+                &format!("repos/{repo}/pulls"),
+                201,
+                json!({ "number": 8 }),
+            );
+    }
+
+    let report = store
+        .apply(&mock, ApplyMode::Grouped)
+        .await
+        .expect("apply guard for 2 repos");
+    assert_eq!(report.applied_count, 2);
+    assert_eq!(report.failed_count, 0);
+    assert_eq!(mock.recorded_confirms().len(), 2);
+}
