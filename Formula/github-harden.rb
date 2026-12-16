@@ -1,28 +1,28 @@
 class GithubHarden < Formula
   desc "Audit GitHub accounts, organisations, repositories, and forks against security standards"
   homepage "https://github.com/DeiAsPie/homebrew-github-harden"
-  version "0.1.3"
+  version "0.2.0"
   license "AGPL-3.0-or-later"
 
   on_macos do
     on_arm do
       url "https://github.com/DeiAsPie/homebrew-github-harden/releases/download/v#{version}/github-harden-v#{version}-aarch64-apple-darwin.tar.gz"
-      sha256 "fc819dd5f44a9295d5621812cd1481d297e5c557e118793d8b46131088133296"
+      sha256 "64d3a2d1f2e97f40738b452452e9c0b1816a929df238b8af245aa837a2b556d6"
     end
     on_intel do
       url "https://github.com/DeiAsPie/homebrew-github-harden/releases/download/v#{version}/github-harden-v#{version}-x86_64-apple-darwin.tar.gz"
-      sha256 "b5135a860b699738afb78405362b7b22aaf173702c857f31e1133e287a5a021d"
+      sha256 "9a26cbc6c80b8240d224a20fbf29138e3f4e888e9ff40ad1f20db8c10c760ce8"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/DeiAsPie/homebrew-github-harden/releases/download/v#{version}/github-harden-v#{version}-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "7bf2c7fd9f11ca08f96f689fd0428d06435b47d66278615faa205b602b1699ca"
+      sha256 "9f5140c8a8569d0e7c07e178c7d7c9ebd417b73fee5585629fd3f8bbfd37d65a"
     end
     on_intel do
       url "https://github.com/DeiAsPie/homebrew-github-harden/releases/download/v#{version}/github-harden-v#{version}-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "d932a8811563ebe320356a6b838baf7d4035d1e31ec46e65a3d9a28e8b70fa72"
+      sha256 "6dd4e3bd49b5b97ce62bce9a3a5a4a3503aad9164374bdcbc9a8b6064cd4baa5"
     end
   end
 
