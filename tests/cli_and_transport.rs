@@ -3,9 +3,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use github_setup::auth::{resolve_account_token, resolve_default_token, AuthSource};
-use github_setup::cli::{parse_args, CommandMode};
-use github_setup::transport::{
+use github_harden::auth::{resolve_account_token, resolve_default_token, AuthSource};
+use github_harden::cli::{parse_args, CommandMode};
+use github_harden::transport::{
     ApiRequest, CommandOutput, LiveTransport, Method, MockTransport, Transport, TransportError,
 };
 use serde_json::json;
@@ -14,48 +14,48 @@ use tokio::net::TcpListener;
 
 #[test]
 fn test_cli_flags_and_help_exit_cleanly() {
-    let bin = env!("CARGO_BIN_EXE_github-setup");
+    let bin = env!("CARGO_BIN_EXE_github-harden");
 
     let help = Command::new(bin)
         .arg("--help")
         .output()
-        .expect("run github-setup --help");
+        .expect("run github-harden --help");
     assert_eq!(help.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&help.stdout);
-    assert!(stdout.contains("usage: github-setup"));
+    assert!(stdout.contains("usage: github-harden"));
     assert!(stdout.contains("--details"));
     assert!(stdout.contains("--audit"));
 
     let short_help = Command::new(bin)
         .arg("-h")
         .output()
-        .expect("run github-setup -h");
+        .expect("run github-harden -h");
     assert_eq!(short_help.status.code(), Some(0));
 
     let invalid = Command::new(bin)
         .arg("--not-a-real-flag")
         .output()
-        .expect("run github-setup with invalid flag");
+        .expect("run github-harden with invalid flag");
     assert_eq!(invalid.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&invalid.stderr);
-    assert!(stderr.contains("usage: github-setup"));
+    assert!(stderr.contains("usage: github-harden"));
 
     assert_eq!(
-        parse_args(["github-setup"]).unwrap(),
+        parse_args(["github-harden"]).unwrap(),
         CommandMode::Audit {
             details: false,
             non_interactive: false
         }
     );
     assert_eq!(
-        parse_args(["github-setup", "--audit"]).unwrap(),
+        parse_args(["github-harden", "--audit"]).unwrap(),
         CommandMode::Audit {
             details: false,
             non_interactive: true
         }
     );
     assert_eq!(
-        parse_args(["github-setup", "--details"]).unwrap(),
+        parse_args(["github-harden", "--details"]).unwrap(),
         CommandMode::Audit {
             details: true,
             non_interactive: false

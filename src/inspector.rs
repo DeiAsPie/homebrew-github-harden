@@ -1200,11 +1200,7 @@ pub fn format_audit_output(result: &AuditResult, details: bool) -> String {
         }
 
         if !reports.is_empty() {
-            out.push_str("\n  For you to do:\n");
-            for r in reports {
-                n += 1;
-                out.push_str(&format!("    {n}. {r}\n"));
-            }
+            format_for_you_to_do(reports, &mut n, &mut out);
         }
 
         let total = result.store.records().len() + reports.len();
@@ -1212,7 +1208,7 @@ pub fn format_audit_output(result: &AuditResult, details: bool) -> String {
             "\nFindings: {total} in {n} group(s). Low-risk fixes: {low_count}. Fixes with their own question: {own_count}. For you to do: {}.\n",
             reports.len()
         ));
-        out.push_str("The reason for each fix and the list per repository: github-setup --details\n");
+        out.push_str("The reason for each fix and the list per repository: github-harden --details\n");
     }
 
     out.push_str("Set by hand (GitHub has no API to read these settings):\n");
@@ -1220,6 +1216,59 @@ pub fn format_audit_output(result: &AuditResult, details: bool) -> String {
         out.push_str(&format!("  - \"{label}\": {url}\n"));
     }
     out
+}
+
+
+fn format_for_you_to_do(reports: &[String], n: &mut usize, out: &mut String) {
+    let mut by_repo: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut other: Vec<String> = Vec::new();
+    for item in reports {
+        if let Some((repo, rest)) = item.split_once(": ") {
+            if repo.contains('/') {
+                by_repo
+                    .entry(repo.to_string())
+                    .or_default()
+                    .push(agent_action_hint(repo, rest));
+                continue;
+            }
+        }
+        other.push(item.clone());
+    }
+
+    out.push_str("\n  For you to do (copy-paste into an agent to fix via PR, or do by hand):\n");
+    let mut repo_list: Vec<String> = Vec::new();
+    for (repo, tasks) in &by_repo {
+        repo_list.push(repo.clone());
+        *n += 1;
+        out.push_str(&format!("    {n}. {repo}:\n"));
+        for task in tasks {
+            out.push_str(&format!("       - {task}\n"));
+        }
+    }
+    for item in other {
+        *n += 1;
+        out.push_str(&format!("    {n}. {item}\n"));
+    }
+    if !repo_list.is_empty() {
+        out.push_str(&format!(
+            "       Verify after merging PRs: github-harden repo {} --details\n",
+            repo_list.join(" ")
+        ));
+    }
+}
+
+fn agent_action_hint(repo: &str, msg: &str) -> String {
+    if msg.starts_with("no .github/dependabot.yml") {
+        "Add .github/dependabot.yml (version: 2) with weekly updates for every package ecosystem in the repo plus github-actions via PR.".to_string()
+    } else if msg.starts_with("no SECURITY.md") {
+        format!(
+            "Add SECURITY.md directing vulnerability reports to https://github.com/{repo}/security/advisories/new via PR."
+        )
+    } else if msg.starts_with("no .github/workflows/dependency-review.yml") {
+        "Add .github/workflows/dependency-review.yml on pull_request running actions/dependency-review-action pinned to its full commit SHA via PR.".to_string()
+    } else {
+        msg.to_string()
+    }
 }
 
 /// Manual GitHub account settings that have no API to read.

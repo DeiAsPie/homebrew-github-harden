@@ -1,0 +1,227 @@
+name: Auto Release
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "Formula/**"
+  workflow_dispatch:
+
+env:
+  GIT_DEFAULT_HASH: sha256
+
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write
+  attestations: write
+
+jobs:
+  prepare:
+    name: Compute Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next semver tag from Conventional Commits
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          last_tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || true)
+          if [ -z "$last_tag" ]; then
+            base_ver=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\)"/\1/p' Cargo.toml | head -n 1)
+            next_ver="${base_ver:-0.1.0}"
+          else
+            ver="${last_tag#v}"
+            IFS='.' read -r major minor patch <<< "$ver"
+            commits=$(git log "${last_tag}..HEAD" --format='%s%n%b')
+            if printf '%s\n' "$commits" | grep -qE '(^BREAKING CHANGE:|^[a-z]+(\([^)]*\))?!:)'; then
+              major=$((major + 1))
+              minor=0
+              patch=0
+            elif printf '%s\n' "$commits" | grep -qE '^feat(\([^)]*\))?:'; then
+              minor=$((minor + 1))
+              patch=0
+            else
+              patch=$((patch + 1))
+            fi
+            next_ver="${major}.${minor}.${patch}"
+          fi
+          echo "version=${next_ver}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${next_ver}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Stamp release version into Cargo.toml for binary metadata
+        shell: bash
+        run: |
+          sed -i.bak '0,/^version = "[^"]*"/s//version = "${{ needs.prepare.outputs.version }}"/' Cargo.toml
+          rm -f Cargo.toml.bak
+
+      - name: Run unit and integration tests
+        if: matrix.os == 'ubuntu-latest' || (matrix.os == 'macos-latest' && matrix.target == 'aarch64-apple-darwin')
+        run: cargo test --locked --target ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package archive and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          pkg="github-harden-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}"
+          mkdir -p "$pkg"
+          cp "target/${{ matrix.target }}/release/github-harden" "$pkg/github-harden"
+          cp LICENSE README.md "$pkg/"
+          tar -C "$pkg" -czf "dist/${pkg}.tar.gz" .
+          (cd dist && sha256sum "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256")
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45 # v2
+        with:
+          subject-path: dist/github-harden-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}.tar.gz
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+
+      - name: Create combined SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          cat *.sha256 > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ needs.prepare.outputs.tag }}"
+          gh release create "$tag" dist/*.tar.gz dist/SHA256SUMS.txt \
+            --title "$tag" \
+            --generate-notes
+
+  update-formula:
+    name: Open Homebrew Formula PR
+    needs: [prepare, release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          token: ${{ secrets.FORMULA_PR_TOKEN || github.token }}
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+
+      - name: Update Formula/github-harden.rb
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          ver = os.environ["RELEASE_VERSION"]
+          tag = os.environ["RELEASE_TAG"]
+          def read_sha(target):
+              with open(f"dist/github-harden-{tag}-{target}.tar.gz.sha256", encoding="utf-8") as fh:
+                  return fh.read().split()[0]
+          shas = {
+              "aarch64-apple-darwin": read_sha("aarch64-apple-darwin"),
+              "x86_64-apple-darwin": read_sha("x86_64-apple-darwin"),
+              "aarch64-unknown-linux-gnu": read_sha("aarch64-unknown-linux-gnu"),
+              "x86_64-unknown-linux-gnu": read_sha("x86_64-unknown-linux-gnu"),
+          }
+          with open("Formula/github-harden.rb", encoding="utf-8") as fh:
+              formula = fh.read()
+          formula = re.sub(r'^  version "[^"]*"', f'  version "{ver}"', formula, count=1, flags=re.MULTILINE)
+          for target, digest in shas.items():
+              pattern = rf'(github-harden-v#\{{version\}}-{re.escape(target)}\.tar\.gz"\n\s+sha256 ")[0-9a-f]{{64}}(")'
+              formula = re.sub(pattern, rf'\g<1>{digest}\g<2>', formula, count=1)
+          with open("Formula/github-harden.rb", "w", encoding="utf-8") as fh:
+              fh.write(formula)
+          PY
+
+      - name: Commit and open pull request
+        env:
+          GH_TOKEN: ${{ secrets.FORMULA_PR_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ needs.prepare.outputs.tag }}"
+          branch="chore/homebrew-formula-${tag}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add Formula/github-harden.rb
+          if git diff --cached --quiet; then
+            echo "No formula changes to commit"
+            exit 0
+          fi
+          git commit -m "chore: update Homebrew formula for ${tag}"
+          git push --force-with-lease origin "$branch"
+          gh pr create \
+            --base main \
+            --head "$branch" \
+            --title "chore: update Homebrew formula for ${tag}" \
+            --body "Automated Homebrew formula update for release ${tag}."

@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use github_setup::app::{inspect_fork, inspect_org, run_app};
-use github_setup::cli::CommandMode;
-use github_setup::plan_store::PlanStore;
-use github_setup::transport::{ApiResponse, CommandOutput, Method, MockTransport, Transport};
+use github_harden::app::{inspect_fork, inspect_org, run_app};
+use github_harden::cli::CommandMode;
+use github_harden::plan_store::PlanStore;
+use github_harden::transport::{ApiResponse, CommandOutput, Method, MockTransport, Transport};
 use serde_json::json;
 
 fn ok_cmd(stdout: &str) -> CommandOutput {
@@ -544,7 +544,7 @@ async fn test_subcommands_help_org_and_forks() {
         .await
         .expect("help");
     assert_eq!(code, 0);
-    assert!(String::from_utf8_lossy(&out).contains("usage: github-setup"));
+    assert!(String::from_utf8_lossy(&out).contains("usage: github-harden"));
 
     // Non-interactive `org` with clean org returns 0
     let org_transport = MockTransport::new()

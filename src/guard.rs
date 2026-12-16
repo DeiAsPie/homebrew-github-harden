@@ -78,6 +78,16 @@ pub async fn send_guard(
     rec: &PlanRecord,
     report: &mut ApplyReport,
 ) -> Result<bool, TransportError> {
+    let mut email_confirmed = None;
+    send_guard_with_email_confirm(transport, rec, report, &mut email_confirmed).await
+}
+
+pub(crate) async fn send_guard_with_email_confirm(
+    transport: &dyn Transport,
+    rec: &PlanRecord,
+    report: &mut ApplyReport,
+    email_confirmed: &mut Option<bool>,
+) -> Result<bool, TransportError> {
     let full = &rec.repo;
     let base = rec
         .body
@@ -86,10 +96,17 @@ pub async fn send_guard(
         .unwrap_or("main");
     let text = &rec.text;
 
-    if !transport
-        .confirm("Is \"Keep my email addresses private\" on for the account that writes? The commit of the privacy guard carries the email of that account (https://github.com/settings/emails).")
-        .await?
-    {
+    let confirmed = match *email_confirmed {
+        Some(val) => val,
+        None => {
+            let val = transport
+                .confirm("Is \"Keep my email addresses private\" on for the account that writes? The commit of the privacy guard carries the email of that account (https://github.com/settings/emails).")
+                .await?;
+            *email_confirmed = Some(val);
+            val
+        }
+    };
+    if !confirmed {
         guard_failed(
             report,
             full,
@@ -286,7 +303,7 @@ pub async fn send_guard(
                 "title": "ci: add the privacy guard workflow",
                 "head": GUARD_BRANCH,
                 "base": base,
-                "body": "github-setup adds this workflow. It stops each pull request that has a commit with an author, committer or -by: trailer email that is not a noreply address, and each workflow that asks for all write permissions. It also fails a pull request that changes, deletes or renames this file.\n\nAfter the merge, run github-setup again: it then makes the two checks required."
+                "body": "github-harden adds this workflow. It stops each pull request that has a commit with an author, committer or -by: trailer email that is not a noreply address, and each workflow that asks for all write permissions. It also fails a pull request that changes, deletes or renames this file.\n\nAfter the merge, run github-harden again: it then makes the two checks required."
             })),
         )
         .await?;

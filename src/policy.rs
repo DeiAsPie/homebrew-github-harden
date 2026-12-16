@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// Repository merge settings enforced by `github-setup`.
+/// Repository merge settings enforced by `github-harden`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergeSettings {
     pub allow_merge_commit: bool,
@@ -79,7 +79,7 @@ pub fn push_protection_body() -> Value {
     })
 }
 
-/// Global git config keys managed by `github-setup` (never includes `rerere.enabled`).
+/// Global git config keys managed by `github-harden` (never includes `rerere.enabled`).
 pub fn managed_git_config_keys() -> &'static [&'static str] {
     &[
         "init.defaultBranch",

@@ -1,9 +1,9 @@
 use std::io;
 use std::process::ExitCode;
 
-use github_setup::app::run_app;
-use github_setup::cli::parse_args;
-use github_setup::transport::LiveTransport;
+use github_harden::app::run_app;
+use github_harden::cli::parse_args;
+use github_harden::transport::LiveTransport;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -23,8 +23,8 @@ async fn main() -> ExitCode {
         }
     };
 
-    let mut out = io::stdout().lock();
-    let mut err = io::stderr().lock();
+    let mut out = io::stdout();
+    let mut err = io::stderr();
     match run_app(&transport, mode, &mut out, &mut err).await {
         Ok(code) => ExitCode::from(code as u8),
         Err(e) => {

@@ -3,14 +3,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use github_setup::checks::GUARD_WORKFLOW;
-use github_setup::inspector::{
+use github_harden::checks::GUARD_WORKFLOW;
+use github_harden::inspector::{
     format_audit_output, InspectorConfig, RepoInspector, DEFAULT_MAX_CONCURRENT_REPOS,
     DEFAULT_MAX_IN_FLIGHT_HTTP,
 };
-use github_setup::plan_store::PlanMethod;
-use github_setup::rulesets::{build_ruleset_body, CHECKS_RULESET, PR_RULESET, STANDARD_RULESETS};
-use github_setup::transport::{
+use github_harden::plan_store::PlanMethod;
+use github_harden::rulesets::{build_ruleset_body, CHECKS_RULESET, PR_RULESET, STANDARD_RULESETS};
+use github_harden::transport::{
     ApiRequest, ApiResponse, CommandOutput, Method, MockTransport, Transport, TransportError,
 };
 use serde_json::json;
@@ -213,7 +213,7 @@ fn ok_rest_fixtures_with_rulesets(
         .with_http_json(
             Method::Get,
             format!(
-                "repos/{full_name}/pulls?state=open&head={}:github-setup/privacy-guard",
+                "repos/{full_name}/pulls?state=open&head={}:github-harden/privacy-guard",
                 full_name.split('/').next().unwrap_or("acme")
             ),
             200,
@@ -907,7 +907,7 @@ async fn test_audit_and_details_emit_deterministic_sorted_output() {
             .with_http_json(Method::Get, "repos/acme/middle/branches/main/protection", 404, json!({ "message": "Branch not protected" }))
             .with_http_json(Method::Get, "repos/acme/middle/actions/workflows?per_page=100", 200, json!({ "workflows": [] }))
             .with_http_json(Method::Get, "repos/acme/middle/contents/.github/workflows/privacy-guard.yml", 404, json!({ "message": "Not Found" }))
-            .with_http_json(Method::Get, "repos/acme/middle/pulls?state=open&head=acme:github-setup/privacy-guard", 200, json!([]))
+            .with_http_json(Method::Get, "repos/acme/middle/pulls?state=open&head=acme:github-harden/privacy-guard", 200, json!([]))
             .with_http_json(Method::Get, "repos/acme/middle/pulls?state=closed&sort=updated&direction=desc&per_page=100", 200, json!([]));
         let mock = compliant_rulesets_fixtures(mock, "acme/middle", 0, false);
 
@@ -1167,7 +1167,7 @@ async fn test_inspector_plans_rulesets_checks_and_privacy_guard_end_to_end() {
         )
         .with_http_json(
             Method::Get,
-            format!("repos/{full_name}/pulls?state=open&head=acme:github-setup/privacy-guard"),
+            format!("repos/{full_name}/pulls?state=open&head=acme:github-harden/privacy-guard"),
             200,
             json!([]),
         )

@@ -1,11 +1,11 @@
 [package]
-name = "github-setup"
+name = "github-harden"
 version = "0.1.0"
 edition = "2021"
 description = "Audit GitHub accounts, organisations, repositories, and forks against security standards"
 
 [[bin]]
-name = "github-setup"
+name = "github-harden"
 path = "src/main.rs"
 
 [dependencies]

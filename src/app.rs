@@ -748,12 +748,12 @@ async fn write_undo_file(
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| transport.home_dir().join(".local/state"))
-        .join("github-setup");
+        .join("github-harden");
     let file_path = state_dir.join(format!("undo-{login}-{}.txt", utc_compact_timestamp()));
 
     let mut lines = Vec::with_capacity(commands.len() + 2);
     lines.push(format!(
-        "# github-setup undo, {}. Run only the lines you need, one at a time (bash or fish).",
+        "# github-harden undo, {}. Run only the lines you need, one at a time (bash or fish).",
         utc_iso_timestamp()
     ));
     lines.push(format!(
@@ -987,7 +987,7 @@ pub async fn run_app(
             if !is_valid_login(&login) {
                 if !interactive {
                     return Err(AppError::Config(
-                        "git config user.name is not set in this folder. Set your GitHub login (git config set user.name LOGIN), or run github-setup in a terminal.".to_string(),
+                        "git config user.name is not set in this folder. Set your GitHub login (git config set user.name LOGIN), or run github-harden in a terminal.".to_string(),
                     ));
                 }
                 let answer = transport.prompt("GitHub login:").await?;
@@ -1070,7 +1070,7 @@ pub async fn run_app(
             if !interactive {
                 writeln!(
                     err,
-                    "stdin is not a terminal: nothing is written. Run github-setup in a terminal to fix."
+                    "stdin is not a terminal: nothing is written. Run github-harden in a terminal to fix."
                 )?;
                 return Ok(1);
             }
