@@ -347,7 +347,7 @@ impl PlanAction {
         }
     }
 
-    fn to_legacy_record(
+    fn to_record(
         &self,
         repo: String,
         text: String,
@@ -356,40 +356,36 @@ impl PlanAction {
     ) -> PlanRecord {
         let (method, path, body) = match self {
             Self::MergeSettings(settings) => (
-                PlanMethod::Http(Method::Patch),
+                Some(Method::Patch),
                 format!("repos/{repo}"),
                 Some(settings.to_json_value()),
             ),
             Self::DisableActions { .. } => (
-                PlanMethod::Http(Method::Put),
+                Some(Method::Put),
                 format!("repos/{repo}/actions/permissions"),
                 Some(json!({ "enabled": false })),
             ),
-            Self::LegacyRuleset { path, body, .. } => (
-                PlanMethod::Http(Method::Put),
-                path.clone(),
-                Some(body.clone()),
-            ),
+            Self::LegacyRuleset { path, body, .. } => {
+                (Some(Method::Put), path.clone(), Some(body.clone()))
+            }
             Self::ProtectDefaultBranch {
                 method, path, body, ..
             }
             | Self::RequireStatusChecks { method, path, body }
-            | Self::UpdateProductionEnvironment { method, path, body } => (
-                PlanMethod::Http(*method),
-                path.clone(),
-                Some(body.clone()),
-            ),
+            | Self::UpdateProductionEnvironment { method, path, body } => {
+                (Some(*method), path.clone(), Some(body.clone()))
+            }
             Self::PrivacyGuard {
                 base_branch,
                 workflow_path,
                 ..
             } => (
-                PlanMethod::Guard,
+                None,
                 format!("repos/{repo}/contents/{workflow_path}"),
                 Some(Value::String(base_branch.clone())),
             ),
             Self::RemoveGuardChecks { ruleset_id, body } => (
-                PlanMethod::Http(Method::Put),
+                Some(Method::Put),
                 format!("repos/{repo}/rulesets/{ruleset_id}"),
                 Some(body.clone()),
             ),
@@ -398,7 +394,7 @@ impl PlanAction {
             }
             | Self::OwnHttp {
                 method, path, body, ..
-            } => (PlanMethod::Http(*method), path.clone(), body.clone()),
+            } => (Some(*method), path.clone(), body.clone()),
         };
 
         let own = match self {
@@ -438,19 +434,6 @@ pub struct PlannedAction {
     pub why: Option<String>,
 }
 
-/// Write operation kind for a planned change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PlanMethod {
-    Http(Method),
-    Guard,
-}
-
-impl From<Method> for PlanMethod {
-    fn from(method: Method) -> Self {
-        Self::Http(method)
-    }
-}
-
 /// Confirmation prompt mode when applying a plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyMode {
@@ -463,7 +446,7 @@ pub enum ApplyMode {
 pub struct PlanRecord {
     pub priority: u32,
     pub own: u8,
-    pub method: PlanMethod,
+    pub method: Option<Method>,
     pub path: String,
     pub body: Option<Value>,
     pub text: String,
@@ -471,14 +454,6 @@ pub struct PlanRecord {
     pub undo: Option<String>,
     pub why: Option<String>,
     pub unblocks: bool,
-}
-
-impl PlanRecord {
-    fn is_merge_settings(&self) -> bool {
-        self.method == PlanMethod::Http(Method::Patch)
-            && self.path == format!("repos/{}", self.repo)
-            && self.body.as_ref() == Some(&MergeSettings::default().to_json_value())
-    }
 }
 
 /// A confirmation group (`low` or `own`) for grouped audit display and prompting.
@@ -504,7 +479,7 @@ pub struct ApplyReport {
 #[derive(Debug, Clone, Default)]
 pub struct PlanStore {
     records: Vec<PlanRecord>,
-    actions: Vec<Option<PlanAction>>,
+    actions: Vec<PlanAction>,
     reports: Vec<String>,
 }
 
@@ -513,20 +488,15 @@ impl PlanStore {
         Self::default()
     }
 
-    pub fn add(&mut self, record: PlanRecord) {
-        self.records.push(record);
-        self.actions.push(None);
-    }
-
     pub fn add_action(&mut self, planned: PlannedAction) {
-        let record = planned.action.to_legacy_record(
+        let record = planned.action.to_record(
             planned.repo,
             planned.text,
             planned.undo,
             planned.why,
         );
         self.records.push(record);
-        self.actions.push(Some(planned.action));
+        self.actions.push(planned.action);
     }
 
     pub fn add_report(&mut self, repo: &str, message: &str) {
@@ -576,42 +546,23 @@ impl PlanStore {
     }
 
     fn entry_is_own(&self, idx: usize) -> bool {
-        self.actions
-            .get(idx)
-            .and_then(|a| a.as_ref())
-            .map_or_else(|| self.records[idx].own > 0, PlanAction::is_own)
+        self.actions[idx].is_own()
     }
 
     fn entry_priority(&self, idx: usize) -> u32 {
-        self.actions
-            .get(idx)
-            .and_then(|a| a.as_ref())
-            .map_or_else(|| self.records[idx].priority, PlanAction::priority)
+        self.actions[idx].priority()
     }
 
     fn entry_unblocks(&self, idx: usize) -> bool {
-        self.actions
-            .get(idx)
-            .and_then(|a| a.as_ref())
-            .map_or_else(|| self.records[idx].unblocks, PlanAction::unblocks)
+        self.actions[idx].unblocks()
     }
 
     fn entry_is_merge_settings(&self, idx: usize) -> bool {
-        self.actions
-            .get(idx)
-            .and_then(|a| a.as_ref())
-            .map_or_else(
-                || self.records[idx].is_merge_settings(),
-                PlanAction::is_merge_settings,
-            )
+        self.actions[idx].is_merge_settings()
     }
 
     fn entry_confirmation_prompt(&self, idx: usize, repo_count: usize) -> String {
-        let rec = &self.records[idx];
-        match self.actions.get(idx).and_then(|a| a.as_ref()) {
-            Some(action) => action.confirmation_prompt(&rec.repo, repo_count),
-            None => own_question(rec, repo_count),
-        }
+        self.actions[idx].confirmation_prompt(&self.records[idx].repo, repo_count)
     }
 
     /// Returns `(low_count, own_count)`.
@@ -803,12 +754,12 @@ impl PlanStore {
         guard_email_confirmed: &mut Option<bool>,
     ) -> Result<bool, TransportError> {
         let rec = &self.records[idx];
-        if let Some(Some(PlanAction::PrivacyGuard {
+        if let PlanAction::PrivacyGuard {
             base_branch,
             workflow_path,
             branch_name,
             workflow_content,
-        })) = self.actions.get(idx)
+        } = &self.actions[idx]
         {
             return send_guard_with_email_confirm(
                 transport,
@@ -824,28 +775,7 @@ impl PlanStore {
             .await;
         }
 
-        let method = match rec.method {
-            PlanMethod::Http(m) => m,
-            PlanMethod::Guard => {
-                let base_branch = rec
-                    .body
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .unwrap_or("main");
-                return send_guard_with_email_confirm(
-                    transport,
-                    &rec.repo,
-                    &rec.text,
-                    base_branch,
-                    GUARD_PATH,
-                    GUARD_BRANCH,
-                    GUARD_WORKFLOW,
-                    report,
-                    guard_email_confirmed,
-                )
-                .await;
-            }
-        };
+        let method = rec.method.expect("non-guard PlanAction has HTTP method");
 
         let mut req = ApiRequest::new(method, &rec.path);
         if let Some(ref body) = rec.body {
@@ -909,61 +839,6 @@ fn normalize_group_key(text: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-fn own_question(rec: &PlanRecord, repo_count: usize) -> String {
-    let name = if repo_count > 1 && !rec.path.starts_with("orgs/") {
-        format!("these {repo_count} repositories")
-    } else {
-        rec.repo.clone()
-    };
-
-    match rec.own {
-        1 => {
-            if rec.path.ends_with("/actions/permissions") {
-                if repo_count > 1 {
-                    format!("{name} run pull request checks. Turn their Actions off?")
-                } else {
-                    format!("{name} runs pull request checks. Turn its Actions off?")
-                }
-            } else if repo_count > 1 {
-                format!("Change this older ruleset on {name}?")
-            } else {
-                "Change this older ruleset?".to_string()
-            }
-        }
-        2 => format!("This stops direct pushes to the default branch of {name}. Write it?"),
-        3 => format!("Require these checks on {name}?"),
-        7 => format!("Change the production environment of {name}?"),
-        11 => format!("Add the privacy guard workflow to {name} with a pull request?"),
-        12 => format!("Remove the guard checks from the required checks of {name}?"),
-        _ => format!("Apply change for {name}?"),
-    }
-}
-
-pub(crate) async fn send_guard_legacy(
-    transport: &dyn Transport,
-    rec: &PlanRecord,
-    report: &mut ApplyReport,
-) -> Result<bool, TransportError> {
-    let mut email_confirmed = None;
-    let base_branch = rec
-        .body
-        .as_ref()
-        .and_then(Value::as_str)
-        .unwrap_or("main");
-    send_guard_with_email_confirm(
-        transport,
-        &rec.repo,
-        &rec.text,
-        base_branch,
-        GUARD_PATH,
-        GUARD_BRANCH,
-        GUARD_WORKFLOW,
-        report,
-        &mut email_confirmed,
-    )
-    .await
 }
 
 fn guard_failed(report: &mut ApplyReport, repo: &str, text: &str, message: &str) {

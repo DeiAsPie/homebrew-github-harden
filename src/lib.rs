@@ -4,7 +4,6 @@ pub mod auth;
 pub mod checks;
 pub mod cli;
 pub mod fetcher;
-pub mod guard;
 pub mod inspector;
 pub mod plan_store;
 pub mod rulesets;
