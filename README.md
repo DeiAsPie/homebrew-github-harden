@@ -58,10 +58,14 @@ github-harden forks           # audit forked repositories
 ## Security and Verification
 
 - **Zero telemetry**: `github-harden` makes requests only to GitHub APIs and local `git`/`ssh`/`gh` tools.
-- **Provenance**: every release tarball includes `SHA256SUMS.txt` and GitHub SLSA build provenance (`actions/attest-build-provenance`). Verify any downloaded archive with:
+- **Provenance**: every release tarball includes `SHA256SUMS.txt` and GitHub SLSA build provenance (`actions/attest`). Verify any downloaded archive with:
   ```bash
-  gh attestation verify github-harden-*.tar.gz --repo DeiAsPie/homebrew-github-harden
+  gh attestation verify github-harden-*.tar.gz \
+    --repo DeiAsPie/homebrew-github-harden \
+    --signer-workflow DeiAsPie/homebrew-github-harden/.github/workflows/release.yml \
+    --deny-self-hosted-runners
   ```
+  Note: Homebrew's `HOMEBREW_VERIFY_ATTESTATIONS` only covers `homebrew/core` bottles, so third-party tap `url` tarballs must be verified with `gh attestation verify`.
 - **Vulnerability reports**: see [SECURITY.md](SECURITY.md).
 
 ## Development
