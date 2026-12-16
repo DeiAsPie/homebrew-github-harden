@@ -223,7 +223,7 @@ jobs:
             -v mac_x64="$sha_mac_x64" \
             -v lin_arm="$sha_lin_arm" \
             -v lin_x64="$sha_lin_x64" '
-            /^  version "/ { print "  version \"" ver "\""; next }
+            /github-harden\/releases\/download\// { gsub(/v[0-9]+\.[0-9]+\.[0-9]+/, "v" ver) }
             /aarch64-apple-darwin\.tar\.gz/ { cur = mac_arm }
             /x86_64-apple-darwin\.tar\.gz/ { cur = mac_x64 }
             /aarch64-unknown-linux-gnu\.tar\.gz/ { cur = lin_arm }
