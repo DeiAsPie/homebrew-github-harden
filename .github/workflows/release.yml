@@ -12,10 +12,7 @@ env:
   GIT_DEFAULT_HASH: sha256
 
 permissions:
-  contents: write
-  pull-requests: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
   prepare:
@@ -62,6 +59,10 @@ jobs:
     name: Build (${{ matrix.target }})
     needs: prepare
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -124,7 +125,7 @@ jobs:
           (cd dist && sha256sum "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256")
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45 # v2
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/github-harden-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}.tar.gz
 
@@ -138,6 +139,8 @@ jobs:
     name: Publish GitHub Release
     needs: [prepare, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -172,11 +175,24 @@ jobs:
     name: Open Homebrew Formula PR
     needs: [prepare, release]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
+      - name: Mint GitHub App installation token
+        id: app-token
+        if: ${{ vars.RELEASE_APP_ID != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          token: ${{ secrets.FORMULA_PR_TOKEN || github.token }}
+          token: ${{ steps.app-token.outputs.token || github.token }}
 
       - name: Download build artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -187,7 +203,7 @@ jobs:
 
       - name: Update Formula and open signed PR
         env:
-          GH_TOKEN: ${{ secrets.FORMULA_PR_TOKEN || github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           REPO: ${{ github.repository }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
@@ -207,7 +223,7 @@ jobs:
             -v mac_x64="$sha_mac_x64" \
             -v lin_arm="$sha_lin_arm" \
             -v lin_x64="$sha_lin_x64" '
-            /^  version "/ { print "  version \"" ver "\""; next }
+            /github-harden\/releases\/download\// { gsub(/v[0-9]+\.[0-9]+\.[0-9]+/, "v" ver) }
             /aarch64-apple-darwin\.tar\.gz/ { cur = mac_arm }
             /x86_64-apple-darwin\.tar\.gz/ { cur = mac_x64 }
             /aarch64-unknown-linux-gnu\.tar\.gz/ { cur = lin_arm }

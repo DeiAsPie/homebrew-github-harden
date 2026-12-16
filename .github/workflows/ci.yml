@@ -47,3 +47,56 @@ jobs:
         env:
           RUSTFLAGS: "-D warnings"
         run: cargo check --locked --all-targets
+
+  changes:
+    name: Detect Formula Changes
+    runs-on: ubuntu-latest
+    outputs:
+      formula: ${{ steps.filter.outputs.formula }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Check changed paths
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if grep -qE '^(Formula/|\.github/workflows/)' < <(git diff --name-only "${BASE_SHA}...${HEAD_SHA}"); then
+            echo "formula=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "formula=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  formula-check:
+    name: Formula Check
+    needs: changes
+    if: needs.changes.outputs.formula == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Homebrew
+        id: setup-homebrew
+        uses: Homebrew/actions/setup-homebrew@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
+
+      - name: Check formula style
+        env:
+          TAP_NAME: ${{ steps.setup-homebrew.outputs.tap-name }}
+        run: brew style --formula "${TAP_NAME}/github-harden"
+
+      - name: Audit formula
+        env:
+          TAP_NAME: ${{ steps.setup-homebrew.outputs.tap-name }}
+        run: brew audit --strict --os=all --arch=all "${TAP_NAME}/github-harden"
+
+      - name: Install and test formula
+        env:
+          TAP_NAME: ${{ steps.setup-homebrew.outputs.tap-name }}
+        run: |
+          brew install --formula "${TAP_NAME}/github-harden"
+          brew test "${TAP_NAME}/github-harden"
