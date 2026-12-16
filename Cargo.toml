@@ -1,0 +1,20 @@
+[package]
+name = "github-setup"
+version = "0.1.0"
+edition = "2021"
+description = "Audit GitHub accounts, organisations, repositories, and forks against security standards"
+
+[[bin]]
+name = "github-setup"
+path = "src/main.rs"
+
+[dependencies]
+async-trait = "0.1"
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
