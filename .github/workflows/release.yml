@@ -8,6 +8,9 @@ on:
       - "Formula/**"
   workflow_dispatch:
 
+env:
+  GIT_DEFAULT_HASH: sha256
+
 permissions:
   contents: write
   pull-requests: write

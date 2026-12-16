@@ -3,6 +3,9 @@ name: Dependency Review
 on:
   pull_request:
 
+env:
+  GIT_DEFAULT_HASH: sha256
+
 permissions:
   contents: read
 
@@ -12,8 +15,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.event.pull_request.head.ref }}
 
       - name: Dependency Review
         uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4
