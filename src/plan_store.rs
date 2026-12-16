@@ -539,8 +539,8 @@ impl PlanStore {
     pub fn counts(&self) -> (usize, usize) {
         let mut low = 0;
         let mut own = 0;
-        for idx in 0..self.records.len() {
-            if self.actions[idx].is_own() {
+        for action in self.actions.iter().take(self.records.len()) {
+            if action.is_own() {
                 own += 1;
             } else {
                 low += 1;
