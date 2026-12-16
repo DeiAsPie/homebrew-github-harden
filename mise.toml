@@ -1,6 +1,6 @@
 [tasks.check]
 description = "Run Rust tests and strict compiler checks"
 run = [
-  "cargo test",
-  "RUSTFLAGS=\"-D warnings\" cargo check --all-targets",
+  "cargo test --locked",
+  "RUSTFLAGS=\"-D warnings\" cargo check --locked --all-targets",
 ]
