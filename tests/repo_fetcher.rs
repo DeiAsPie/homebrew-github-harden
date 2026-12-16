@@ -8,7 +8,7 @@ use github_harden::inspector::{
     format_audit_output, push_protection_body, InspectorConfig, RepoInspector, WorkflowPermissions,
     DEFAULT_MAX_CONCURRENT_REPOS, DEFAULT_MAX_IN_FLIGHT_HTTP,
 };
-use github_harden::plan_store::{ApplyMode, PlanMethod};
+use github_harden::plan_store::ApplyMode;
 use github_harden::rulesets::{build_ruleset_body, CHECKS_RULESET, PR_RULESET, STANDARD_RULESETS};
 use github_harden::transport::{
     ApiRequest, ApiResponse, CommandOutput, Method, MockTransport, Transport, TransportError,
@@ -1216,7 +1216,7 @@ async fn test_inspector_plans_rulesets_checks_and_privacy_guard_end_to_end() {
         "expected required checks ruleset plan, got: {records:?}"
     );
     assert!(
-        records.iter().any(|r| r.method == PlanMethod::Guard),
+        records.iter().any(|r| r.method.is_none()),
         "expected privacy guard PR plan, got: {records:?}"
     );
     let env_records: Vec<_> = records

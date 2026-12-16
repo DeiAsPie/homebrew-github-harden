@@ -1,6 +1,6 @@
 use github_harden::plan_store::{
-    ApplyMode, MergeSettings, PlanAction, PlanMethod, PlanRecord, PlanStore, PlannedAction,
-    GUARD_BRANCH, GUARD_PATH, GUARD_WORKFLOW,
+    ApplyMode, MergeSettings, PlanAction, PlanStore, PlannedAction, GUARD_BRANCH, GUARD_PATH,
+    GUARD_WORKFLOW,
 };
 use github_harden::transport::{Method, MockTransport};
 use serde_json::json;
@@ -8,63 +8,50 @@ use serde_json::json;
 #[tokio::test]
 async fn test_plan_store_orders_unblockers_holds_blocked_and_tracks_undo() {
     let mut store = PlanStore::new();
-    let merge_body = MergeSettings::default().to_json_value();
 
     // Record merge settings BEFORE the unblocker to verify priority/unblocker ordering
     // runs the unblocker first.
-    store.add(PlanRecord {
-        priority: 10,
-        own: 0,
-        method: PlanMethod::Http(Method::Patch),
-        path: "repos/octocat/repo-a".to_string(),
-        body: Some(merge_body.clone()),
-        text: "merge settings (one PATCH): allow_auto_merge true -> false".to_string(),
+    store.add_action(PlannedAction {
+        action: PlanAction::MergeSettings(MergeSettings::default()),
         repo: "octocat/repo-a".to_string(),
+        text: "merge settings (one PATCH): allow_auto_merge true -> false".to_string(),
         undo: Some("gh api --method PATCH repos/octocat/repo-a -f allow_auto_merge=true".to_string()),
         why: Some("Merge commits keep the true history.".to_string()),
-        unblocks: false,
     });
 
-    store.add(PlanRecord {
-        priority: 1,
-        own: 1,
-        method: PlanMethod::Http(Method::Put),
-        path: "repos/octocat/repo-a/rulesets/42".to_string(),
-        body: Some(json!({ "name": "legacy-ruleset", "enforcement": "active" })),
-        text: "update ruleset legacy-ruleset (id 42): allow merge commits".to_string(),
+    store.add_action(PlannedAction {
+        action: PlanAction::LegacyRuleset {
+            path: "repos/octocat/repo-a/rulesets/42".to_string(),
+            body: json!({ "name": "legacy-ruleset", "enforcement": "active" }),
+            unblocks: true,
+        },
         repo: "octocat/repo-a".to_string(),
+        text: "update ruleset legacy-ruleset (id 42): allow merge commits".to_string(),
         undo: Some("gh api --method PUT repos/octocat/repo-a/rulesets/42 --input -".to_string()),
         why: Some("An older ruleset blocks merge commits.".to_string()),
-        unblocks: true,
     });
 
     // Second repo whose unblocker fails -> its merge settings must be held.
-    store.add(PlanRecord {
-        priority: 10,
-        own: 0,
-        method: PlanMethod::Http(Method::Patch),
-        path: "repos/octocat/repo-b".to_string(),
-        body: Some(merge_body),
-        text: "merge settings (one PATCH): delete_branch_on_merge false -> true".to_string(),
+    store.add_action(PlannedAction {
+        action: PlanAction::MergeSettings(MergeSettings::default()),
         repo: "octocat/repo-b".to_string(),
+        text: "merge settings (one PATCH): delete_branch_on_merge false -> true".to_string(),
         undo: Some(
             "gh api --method PATCH repos/octocat/repo-b -f delete_branch_on_merge=false".to_string(),
         ),
         why: Some("Delete on merge removes stale branches.".to_string()),
-        unblocks: false,
     });
 
-    store.add(PlanRecord {
-        priority: 1,
-        own: 1,
-        method: PlanMethod::Http(Method::Put),
-        path: "repos/octocat/repo-b/rulesets/99".to_string(),
-        body: Some(json!({ "name": "legacy-ruleset", "enforcement": "active" })),
-        text: "update ruleset legacy-ruleset (id 99): allow merge commits".to_string(),
+    store.add_action(PlannedAction {
+        action: PlanAction::LegacyRuleset {
+            path: "repos/octocat/repo-b/rulesets/99".to_string(),
+            body: json!({ "name": "legacy-ruleset", "enforcement": "active" }),
+            unblocks: true,
+        },
         repo: "octocat/repo-b".to_string(),
+        text: "update ruleset legacy-ruleset (id 99): allow merge commits".to_string(),
         undo: Some("gh api --method PUT repos/octocat/repo-b/rulesets/99 --input -".to_string()),
         why: Some("An older ruleset blocks merge commits.".to_string()),
-        unblocks: true,
     });
 
     assert_eq!(store.counts(), (2, 2));
@@ -165,32 +152,25 @@ fn test_merge_settings_defaults_keep_auto_merge_false() {
 #[tokio::test]
 async fn test_plan_store_records_declined_low_and_own_items_in_skipped() {
     let mut store = PlanStore::new();
-    let merge_body = MergeSettings::default().to_json_value();
 
-    store.add(PlanRecord {
-        priority: 10,
-        own: 0,
-        method: PlanMethod::Http(Method::Patch),
-        path: "repos/octocat/repo-a".to_string(),
-        body: Some(merge_body),
-        text: "merge settings (one PATCH): allow_auto_merge true -> false".to_string(),
+    store.add_action(PlannedAction {
+        action: PlanAction::MergeSettings(MergeSettings::default()),
         repo: "octocat/repo-a".to_string(),
+        text: "merge settings (one PATCH): allow_auto_merge true -> false".to_string(),
         undo: None,
         why: None,
-        unblocks: false,
     });
 
-    store.add(PlanRecord {
-        priority: 1,
-        own: 1,
-        method: PlanMethod::Http(Method::Put),
-        path: "repos/octocat/repo-a/rulesets/42".to_string(),
-        body: Some(json!({ "name": "legacy-ruleset", "enforcement": "active" })),
-        text: "update ruleset legacy-ruleset (id 42): allow merge commits".to_string(),
+    store.add_action(PlannedAction {
+        action: PlanAction::LegacyRuleset {
+            path: "repos/octocat/repo-a/rulesets/42".to_string(),
+            body: json!({ "name": "legacy-ruleset", "enforcement": "active" }),
+            unblocks: true,
+        },
         repo: "octocat/repo-a".to_string(),
+        text: "update ruleset legacy-ruleset (id 42): allow merge commits".to_string(),
         undo: None,
         why: None,
-        unblocks: true,
     });
 
     let grouped_mock = MockTransport::new()

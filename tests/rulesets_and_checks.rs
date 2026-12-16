@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
-use github_harden::checks::{plan_repo_checks, ChecksContext, GUARD_PATH, GUARD_WORKFLOW};
-use github_harden::plan_store::{ApplyMode, PlanMethod, PlanRecord, PlanStore};
+use github_harden::checks::{
+    plan_repo_checks, ChecksContext, GUARD_BRANCH, GUARD_PATH, GUARD_WORKFLOW,
+};
+use github_harden::plan_store::{ApplyMode, PlanAction, PlanStore, PlannedAction};
 use github_harden::rulesets::{
     plan_org_rulesets, plan_repo_rulesets, strict_required_status_checks_policy, RulesetContext,
 };
@@ -70,7 +72,7 @@ async fn test_unified_rulesets_diff_org_evaluate_promote_and_classic_warnings() 
 
     let created = org_records
         .iter()
-        .find(|r| r.method == PlanMethod::Http(Method::Post))
+        .find(|r| r.method == Some(Method::Post))
         .expect("created org ruleset");
     assert_eq!(created.path, "orgs/acme/rulesets");
     let created_body = created.body.as_ref().expect("created body");
@@ -83,7 +85,7 @@ async fn test_unified_rulesets_diff_org_evaluate_promote_and_classic_warnings() 
 
     let promoted = org_records
         .iter()
-        .find(|r| r.method == PlanMethod::Http(Method::Put))
+        .find(|r| r.method == Some(Method::Put))
         .expect("promoted org ruleset");
     assert_eq!(promoted.path, "orgs/acme/rulesets/101");
     let promoted_body = promoted.body.as_ref().expect("promoted body");
@@ -173,7 +175,7 @@ async fn test_unified_rulesets_diff_org_evaluate_promote_and_classic_warnings() 
     // Org-provided agent-no-force-signed should NOT be created at repo level
     assert!(
         !repo_store.records().iter().any(|r| {
-            r.method == PlanMethod::Http(Method::Post)
+            r.method == Some(Method::Post)
                 && r.body
                     .as_ref()
                     .and_then(|b| b["name"].as_str())
@@ -187,7 +189,7 @@ async fn test_unified_rulesets_diff_org_evaluate_promote_and_classic_warnings() 
         .records()
         .iter()
         .find(|r| {
-            r.method == PlanMethod::Http(Method::Post)
+            r.method == Some(Method::Post)
                 && r.body.as_ref().and_then(|b| b["name"].as_str())
                     == Some("Protect default branch (merge commits only)")
         })
@@ -336,7 +338,7 @@ jobs:
     let create_rec = store_no_mq
         .records()
         .iter()
-        .find(|r| r.method == PlanMethod::Http(Method::Post) && r.path == "repos/acme/app/rulesets")
+        .find(|r| r.method == Some(Method::Post) && r.path == "repos/acme/app/rulesets")
         .expect("create agent-required-checks ruleset");
     let params = &create_rec.body.as_ref().unwrap()["rules"][0]["parameters"];
     assert_eq!(params["strict_required_status_checks_policy"], true);
@@ -461,13 +463,13 @@ jobs:
     .expect("plan checks with merge_queue");
 
     assert!(
-        !store_mq.records().iter().any(|r| r.method == PlanMethod::Guard),
+        !store_mq.records().iter().any(|r| r.method.is_none()),
         "private non-fork repo should skip guard PR cleanly"
     );
     let update_rec = store_mq
         .records()
         .iter()
-        .find(|r| r.method == PlanMethod::Http(Method::Put) && r.path == "repos/acme/priv/rulesets/901")
+        .find(|r| r.method == Some(Method::Put) && r.path == "repos/acme/priv/rulesets/901")
         .expect("update agent-required-checks with strict=false");
     let update_params = &update_rec.body.as_ref().unwrap()["rules"][0]["parameters"];
     assert_eq!(update_params["strict_required_status_checks_policy"], false);
@@ -483,17 +485,17 @@ jobs:
 #[tokio::test]
 async fn test_send_guard_creates_pr_and_reports_single_skipped_reason_on_failure() {
     let mut store = PlanStore::new();
-    store.add(PlanRecord {
-        priority: 11,
-        own: 11,
-        method: PlanMethod::Guard,
-        path: format!("repos/acme/app/contents/{GUARD_PATH}"),
-        body: Some(json!("main")),
-        text: format!("privacy guard: add {GUARD_PATH} with a pull request"),
+    store.add_action(PlannedAction {
+        action: PlanAction::PrivacyGuard {
+            base_branch: "main".to_string(),
+            workflow_path: GUARD_PATH.to_string(),
+            branch_name: GUARD_BRANCH.to_string(),
+            workflow_content: GUARD_WORKFLOW.to_string(),
+        },
         repo: "acme/app".to_string(),
+        text: format!("privacy guard: add {GUARD_PATH} with a pull request"),
         undo: None,
         why: None,
-        unblocks: false,
     });
 
     // 1. Happy path: creates branch, commits workflow via GraphQL, verifies noreply emails, opens PR.
@@ -592,18 +594,18 @@ async fn test_send_guard_creates_pr_and_reports_single_skipped_reason_on_failure
 async fn test_send_guard_asks_private_email_confirm_once_across_multiple_repos() {
     let mut store = PlanStore::new();
     for repo in ["acme/one", "acme/two"] {
-        store.add(PlanRecord {
+        store.add_action(PlannedAction {
+            action: PlanAction::PrivacyGuard {
+                base_branch: "main".to_string(),
+                workflow_path: GUARD_PATH.to_string(),
+                branch_name: GUARD_BRANCH.to_string(),
+                workflow_content: GUARD_WORKFLOW.to_string(),
+            },
             repo: repo.to_string(),
-            method: PlanMethod::Guard,
-            path: repo.to_string(),
-            body: Some(json!("main")),
             text: "privacy guard: add .github/workflows/privacy-guard.yml with a pull request"
                 .to_string(),
-            why: Some("needs noreply guard".to_string()),
-            own: 11,
-            priority: 6,
-            unblocks: false,
             undo: None,
+            why: Some("needs noreply guard".to_string()),
         });
     }
 
