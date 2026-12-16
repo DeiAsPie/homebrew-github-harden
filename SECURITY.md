@@ -8,4 +8,4 @@ Only the latest release on `main` receives security fixes.
 
 Please do not open a public GitHub issue for security vulnerabilities.
 Report vulnerabilities privately through GitHub's Private Vulnerability Reporting tab:
-https://github.com/DeiAsPie/tame-github-flow/security/advisories/new
+https://github.com/DeiAsPie/homebrew-tame-github-flow/security/advisories/new
