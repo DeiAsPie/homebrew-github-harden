@@ -203,25 +203,47 @@ jobs:
               fh.write(formula)
           PY
 
-      - name: Commit and open pull request
+      - name: Commit via GraphQL (signed) and open pull request
         env:
           GH_TOKEN: ${{ secrets.FORMULA_PR_TOKEN || github.token }}
+          REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
-          tag="${{ needs.prepare.outputs.tag }}"
-          branch="chore/homebrew-formula-${tag}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
-          git add Formula/github-harden.rb
-          if git diff --cached --quiet; then
+          if git diff --quiet Formula/github-harden.rb; then
             echo "No formula changes to commit"
             exit 0
           fi
-          git commit -m "chore: update Homebrew formula for ${tag}"
-          git push --force-with-lease origin "$branch"
+          tag="${RELEASE_TAG}"
+          branch="chore/homebrew-formula-${tag}"
+          base_sha=$(git rev-parse HEAD)
+          if ! gh api "repos/${REPO}/git/refs" -f ref="refs/heads/${branch}" -f sha="${base_sha}" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${REPO}/git/refs/heads/${branch}" -f sha="${base_sha}" -F force=true >/dev/null
+          fi
+          b64=$(base64 -w 0 Formula/github-harden.rb)
+          query='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }'
+          Q="$query" BRANCH="$branch" B64="$b64" BASE_SHA="$base_sha" python3 -c '
+          import json, os, subprocess
+          body = {
+              "query": os.environ["Q"],
+              "variables": {
+                  "input": {
+                      "branch": {
+                          "repositoryNameWithOwner": os.environ["REPO"],
+                          "branchName": os.environ["BRANCH"],
+                      },
+                      "message": {"headline": f"chore: update Homebrew formula for {os.environ['RELEASE_TAG']}"},
+                      "fileChanges": {
+                          "additions": [{"path": "Formula/github-harden.rb", "contents": os.environ["B64"]}]
+                      },
+                      "expectedHeadOid": os.environ["BASE_SHA"],
+                  }
+              },
+          }
+          subprocess.run(["gh", "api", "graphql", "--input", "-"], input=json.dumps(body), text=True, check=True)
+          '
           gh pr create \
             --base main \
             --head "$branch" \
             --title "chore: update Homebrew formula for ${tag}" \
-            --body "Automated Homebrew formula update for release ${tag}."
+            --body "Automated Homebrew formula update for release ${tag}." || true
