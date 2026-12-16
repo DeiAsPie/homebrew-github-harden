@@ -3,13 +3,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
 use crate::checks::{plan_repo_checks, ChecksContext};
 use crate::fetcher::{api_error_message, fetch_repo_files, FetchedRepoFiles};
-use crate::plan_store::{PlanMethod, PlanRecord, PlanStore};
-use crate::policy::{push_protection_body, MergeSettings, WorkflowPermissions};
+use crate::plan_store::{MergeSettings, PlanMethod, PlanRecord, PlanStore};
 use crate::rulesets::{plan_repo_rulesets, RulesetContext};
 use crate::transport::{ApiRequest, ApiResponse, CommandOutput, Method, Transport, TransportError};
 
@@ -529,6 +529,32 @@ fn apply_actions_permissions(full_name: &str, resp: &ApiResponse, outcome: &mut 
             unblocks: false,
         });
     }
+}
+
+/// Default GitHub Actions workflow token permissions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowPermissions {
+    pub default_workflow_permissions: String,
+    pub can_approve_pull_request_reviews: bool,
+}
+
+impl Default for WorkflowPermissions {
+    fn default() -> Self {
+        Self {
+            default_workflow_permissions: "read".to_string(),
+            can_approve_pull_request_reviews: false,
+        }
+    }
+}
+
+/// Secret scanning and push protection payload.
+pub fn push_protection_body() -> Value {
+    json!({
+        "security_and_analysis": {
+            "secret_scanning": { "status": "enabled" },
+            "secret_scanning_push_protection": { "status": "enabled" }
+        }
+    })
 }
 
 pub(crate) fn plan_workflow_token_record(

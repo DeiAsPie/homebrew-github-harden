@@ -5,8 +5,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use github_harden::checks::GUARD_WORKFLOW;
 use github_harden::inspector::{
-    format_audit_output, InspectorConfig, RepoInspector, DEFAULT_MAX_CONCURRENT_REPOS,
-    DEFAULT_MAX_IN_FLIGHT_HTTP,
+    format_audit_output, push_protection_body, InspectorConfig, RepoInspector, WorkflowPermissions,
+    DEFAULT_MAX_CONCURRENT_REPOS, DEFAULT_MAX_IN_FLIGHT_HTTP,
 };
 use github_harden::plan_store::PlanMethod;
 use github_harden::rulesets::{build_ruleset_body, CHECKS_RULESET, PR_RULESET, STANDARD_RULESETS};
@@ -1328,5 +1328,22 @@ async fn test_collect_via_rest_reports_non_404_branch_error() {
             .iter()
             .any(|r| r == "acme/branch-err: cannot read branch main: Internal Server Error"),
         "expected non-404 branch error to be surfaced, got: {reports:?}"
+    );
+}
+
+#[test]
+fn test_inspector_owns_workflow_permissions_and_push_protection_defaults() {
+    let wf = WorkflowPermissions::default();
+    assert_eq!(wf.default_workflow_permissions, "read");
+    assert!(!wf.can_approve_pull_request_reviews);
+
+    assert_eq!(
+        push_protection_body(),
+        json!({
+            "security_and_analysis": {
+                "secret_scanning": { "status": "enabled" },
+                "secret_scanning_push_protection": { "status": "enabled" }
+            }
+        })
     );
 }

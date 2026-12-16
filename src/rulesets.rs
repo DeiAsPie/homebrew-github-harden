@@ -45,6 +45,42 @@ pub fn pr_rule_json(approvals: u64, require_codeowner_review: bool) -> Value {
     })
 }
 
+fn is_active_default_branch_ruleset_with_rule(
+    ruleset: &Value,
+    default_branch: &str,
+    rule_type: &str,
+) -> bool {
+    let default_ref = format!("refs/heads/{default_branch}");
+    ruleset.get("target").and_then(Value::as_str) == Some("branch")
+        && ruleset.get("enforcement").and_then(Value::as_str) == Some("active")
+        && ruleset
+            .pointer("/conditions/ref_name/include")
+            .and_then(Value::as_array)
+            .is_some_and(|includes| {
+                includes.iter().filter_map(Value::as_str).any(|pattern| {
+                    pattern == "~ALL" || pattern == "~DEFAULT_BRANCH" || pattern == default_ref
+                })
+            })
+        && ruleset
+            .get("rules")
+            .and_then(Value::as_array)
+            .is_some_and(|rules| {
+                rules
+                    .iter()
+                    .any(|rule| rule.get("type").and_then(Value::as_str) == Some(rule_type))
+            })
+}
+
+/// Determine `strict_required_status_checks_policy` for a repository's default branch.
+///
+/// Defaults to `true`, and returns `false` only when an active branch ruleset
+/// covering the default branch includes a `merge_queue` rule.
+pub fn strict_required_status_checks_policy(rulesets: &[Value], default_branch: &str) -> bool {
+    !rulesets
+        .iter()
+        .any(|ruleset| is_active_default_branch_ruleset_with_rule(ruleset, default_branch, "merge_queue"))
+}
+
 fn classic_protection_json(approvals: u64, require_codeowner_review: bool) -> Value {
     json!({
         "required_status_checks": null,
@@ -698,22 +734,10 @@ pub async fn plan_repo_rulesets(
     );
 
     let default_ref = format!("refs/heads/{branch}");
-    if details.iter().any(|rs| {
-        rs.get("target").and_then(Value::as_str) == Some("branch")
-            && rs.get("enforcement").and_then(Value::as_str) == Some("active")
-            && rs
-                .pointer("/conditions/ref_name/include")
-                .and_then(Value::as_array)
-                .is_some_and(|inc| {
-                    inc.iter().filter_map(Value::as_str).any(|p| {
-                        p == "~ALL" || p == "~DEFAULT_BRANCH" || p == default_ref
-                    })
-                })
-            && rs
-                .get("rules")
-                .and_then(Value::as_array)
-                .is_some_and(|rules| rules.iter().any(|r| r.get("type").and_then(Value::as_str) == Some("pull_request")))
-    }) {
+    if details
+        .iter()
+        .any(|rs| is_active_default_branch_ruleset_with_rule(rs, branch, "pull_request"))
+    {
         has_pr = true;
     }
 

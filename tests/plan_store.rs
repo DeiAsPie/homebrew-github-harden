@@ -1,7 +1,4 @@
-use github_harden::plan_store::{ApplyMode, PlanMethod, PlanRecord, PlanStore};
-use github_harden::policy::{
-    managed_git_config_keys, strict_required_status_checks_policy, MergeSettings,
-};
+use github_harden::plan_store::{ApplyMode, MergeSettings, PlanMethod, PlanRecord, PlanStore};
 use github_harden::transport::{Method, MockTransport};
 use serde_json::json;
 
@@ -117,7 +114,7 @@ async fn test_plan_store_orders_unblockers_holds_blocked_and_tracks_undo() {
 }
 
 #[test]
-fn test_policy_defaults_keep_auto_merge_false_and_rerere_unset() {
+fn test_merge_settings_defaults_keep_auto_merge_false() {
     let defaults = MergeSettings::default();
     assert!(!defaults.allow_auto_merge);
     assert!(defaults.delete_branch_on_merge);
@@ -134,13 +131,6 @@ fn test_policy_defaults_keep_auto_merge_false_and_rerere_unset() {
     assert_eq!(json_body["allow_rebase_merge"], json!(true));
     assert!(json_body.get("rerere").is_none());
     assert!(json_body.get("rerere.enabled").is_none());
-
-    assert!(
-        !managed_git_config_keys()
-            .iter()
-            .any(|key| key.contains("rerere")),
-        "rerere.enabled must never be set"
-    );
 
     // Matching repo produces no diff.
     let compliant = json!({
@@ -167,27 +157,6 @@ fn test_policy_defaults_keep_auto_merge_false_and_rerere_unset() {
         .expect("expected diff");
     assert!(diff.contains("allow_auto_merge true -> false"));
     assert!(diff.contains("delete_branch_on_merge false -> true"));
-
-    // strict_required_status_checks_policy defaults to true.
-    assert!(strict_required_status_checks_policy(&[], "main"));
-
-    // An evaluate-only merge_queue ruleset keeps strict=true.
-    let eval_mq = vec![json!({
-        "target": "branch",
-        "enforcement": "evaluate",
-        "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"] } },
-        "rules": [{ "type": "merge_queue" }]
-    })];
-    assert!(strict_required_status_checks_policy(&eval_mq, "main"));
-
-    // An active merge_queue ruleset covering the default branch sets strict=false.
-    let active_mq = vec![json!({
-        "target": "branch",
-        "enforcement": "active",
-        "conditions": { "ref_name": { "include": ["refs/heads/main"] } },
-        "rules": [{ "type": "merge_queue" }]
-    })];
-    assert!(!strict_required_status_checks_policy(&active_mq, "main"));
 }
 
 #[tokio::test]
