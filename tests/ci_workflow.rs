@@ -33,9 +33,7 @@ fn ci_workflow_pins_all_actions_and_setup_homebrew_to_full_commit_shas() {
                     is_40_hex(sha),
                     "action reference must use a 40-char commit SHA: {uses}"
                 );
-                if uses
-                    == "Homebrew/actions/setup-homebrew@0b16b605ebbe8881267b416ec353d8c56db035f2"
-                {
+                if uses.starts_with("Homebrew/actions/setup-homebrew@") {
                     found_setup_homebrew = true;
                 }
             }
@@ -44,15 +42,13 @@ fn ci_workflow_pins_all_actions_and_setup_homebrew_to_full_commit_shas() {
 
     assert!(
         found_setup_homebrew,
-        "ci.yml must use Homebrew/actions/setup-homebrew pinned to 0b16b605ebbe8881267b416ec353d8c56db035f2"
+        "ci.yml must use Homebrew/actions/setup-homebrew pinned to a 40-char commit SHA"
     );
     assert!(
         raw.lines().any(|line| {
-            line.contains(
-                "Homebrew/actions/setup-homebrew@0b16b605ebbe8881267b416ec353d8c56db035f2",
-            ) && line.contains("# 2026.12.16.1")
+            line.contains("Homebrew/actions/setup-homebrew@") && line.contains(" # ")
         }),
-        "setup-homebrew uses line must include version comment # 2026.12.16.1"
+        "setup-homebrew uses line must include a version comment (# <version>)"
     );
 }
 

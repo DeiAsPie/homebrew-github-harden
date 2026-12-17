@@ -749,7 +749,10 @@ impl PlanStore {
             .await;
         }
 
-        let method = rec.method.expect("non-guard PlanAction has HTTP method");
+        let Some(method) = rec.method else {
+            report.failed_count += 1;
+            return Ok(false);
+        };
 
         let mut req = ApiRequest::new(method, &rec.path);
         if let Some(ref body) = rec.body {
