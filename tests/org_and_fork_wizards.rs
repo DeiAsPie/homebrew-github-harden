@@ -68,8 +68,7 @@ async fn test_org_and_fork_inspection_and_audit_fix_flow() {
         );
 
     let mut org_store = PlanStore::new();
-    let mut org_urls = Vec::new();
-    inspect_org(&org_transport, "acme", &mut org_store, &mut org_urls)
+    inspect_org(&org_transport, "acme", &mut org_store)
         .await
         .expect("inspect_org");
 
@@ -86,14 +85,11 @@ async fn test_org_and_fork_inspection_and_audit_fix_flow() {
         .records()
         .iter()
         .any(|r| r.path == "orgs/acme/code-security/configurations/42/defaults"));
-    assert_eq!(
-        org_urls,
-        vec!["https://github.com/organizations/acme/settings/security".to_string()]
-    );
     assert!(org_store
         .reports()
         .iter()
-        .any(|r| r.contains("two-factor sign-in is not required")));
+        .any(|r| r.contains("two-factor sign-in is not required")
+            && r.contains("https://github.com/organizations/acme/settings/security")));
 
     // 2. Direct fork inspection parity
     let fork_transport = MockTransport::new()
