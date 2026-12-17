@@ -61,6 +61,33 @@ fn test_cli_flags_and_help_exit_cleanly() {
             non_interactive: false
         }
     );
+    assert_eq!(
+        parse_args(["github-harden", "--version"]).unwrap(),
+        CommandMode::Version
+    );
+    assert_eq!(
+        parse_args(["github-harden", "-V"]).unwrap(),
+        CommandMode::Version
+    );
+}
+
+#[test]
+fn test_cli_version_flag_prints_package_version_and_exits_0() {
+    let bin = env!("CARGO_BIN_EXE_github-harden");
+    let expected = format!("github-harden {}\n", env!("CARGO_PKG_VERSION"));
+
+    for flag in ["--version", "-V"] {
+        let out = Command::new(bin)
+            .arg(flag)
+            .output()
+            .expect("run github-harden version flag");
+        assert_eq!(out.status.code(), Some(0), "flag {flag} should exit 0");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            expected,
+            "flag {flag} stdout mismatch"
+        );
+    }
 }
 
 async fn spawn_sequence_server(responses: Vec<String>) -> (String, Arc<AtomicUsize>) {

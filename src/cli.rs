@@ -21,6 +21,7 @@ Two account settings have no API: the audit names them and you set them by hand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandMode {
     Help,
+    Version,
     Audit {
         details: bool,
         non_interactive: bool,
@@ -53,6 +54,9 @@ pub enum CommandMode {
 struct RawCli {
     #[arg(short = 'h', long = "help", global = true)]
     help: bool,
+
+    #[arg(short = 'V', long = "version", global = true)]
+    version: bool,
 
     #[arg(long = "details", global = true)]
     details: bool,
@@ -100,6 +104,10 @@ where
 
     if parsed.help {
         return Ok(CommandMode::Help);
+    }
+
+    if parsed.version {
+        return Ok(CommandMode::Version);
     }
 
     let details = parsed.details;

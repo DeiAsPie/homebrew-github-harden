@@ -839,6 +839,10 @@ pub async fn run_app(
             writeln!(out, "{USAGE_TEXT}")?;
             Ok(0)
         }
+        CommandMode::Version => {
+            writeln!(out, "github-harden {}", env!("CARGO_PKG_VERSION"))?;
+            Ok(0)
+        }
         CommandMode::Account { .. } => {
             let report = account_wizard(transport).await?;
             for warning in &report.warnings {
