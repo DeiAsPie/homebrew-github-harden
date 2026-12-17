@@ -6,7 +6,8 @@ use std::time::Duration;
 use github_harden::auth::{resolve_account_token, resolve_default_token, AuthSource};
 use github_harden::cli::{parse_args, CommandMode};
 use github_harden::transport::{
-    ApiRequest, CommandOutput, LiveTransport, Method, MockTransport, Transport, TransportError,
+    api_error_message, fetch_raw_repo_file, ApiRequest, CommandOutput, LiveTransport, Method,
+    MockTransport, RawFileResult, Transport, TransportError,
 };
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -287,4 +288,73 @@ async fn test_mock_transport_runs_offline_against_fixtures() {
     assert!(matches!(missing, TransportError::UnmatchedFixture { .. }));
 
     assert_eq!(mock.recorded_requests().len(), 3);
+}
+
+#[test]
+fn test_transport_api_error_message_formats_json_and_fallback() {
+    assert_eq!(
+        api_error_message(404, r#"{"message":"Not Found"}"#),
+        "Not Found"
+    );
+    assert_eq!(
+        api_error_message(422, r#"{"message":""}"#),
+        r#"{"message":""}"#
+    );
+    assert_eq!(api_error_message(502, "  bad gateway \n"), "bad gateway");
+    assert_eq!(api_error_message(500, "   \n "), "HTTP 500");
+}
+
+#[tokio::test]
+async fn test_transport_fetch_raw_repo_file_handles_content_not_found_and_error() {
+    let mock = MockTransport::new()
+        .expect("create MockTransport")
+        .with_http_raw(
+            Method::Get,
+            "repos/octocat/hello/contents/README.md",
+            200,
+            "# hello\n",
+        )
+        .with_http_raw(
+            Method::Get,
+            "repos/octocat/hello/contents/MISSING.md",
+            404,
+            r#"{"message":"Not Found"}"#,
+        )
+        .with_http_json(
+            Method::Get,
+            "repos/octocat/hello/contents/FORBIDDEN.md",
+            403,
+            json!({ "message": "Forbidden" }),
+        );
+
+    match fetch_raw_repo_file(&mock, "octocat/hello", "README.md")
+        .await
+        .expect("fetch raw content")
+    {
+        RawFileResult::Content(body) => assert_eq!(body, "# hello\n"),
+        other => panic!("expected Content, got {:?}", matches!(other, RawFileResult::NotFound)),
+    }
+
+    match fetch_raw_repo_file(&mock, "octocat/hello", "MISSING.md")
+        .await
+        .expect("fetch missing file")
+    {
+        RawFileResult::NotFound => {}
+        _ => panic!("expected NotFound"),
+    }
+
+    match fetch_raw_repo_file(&mock, "octocat/hello", "FORBIDDEN.md")
+        .await
+        .expect("fetch forbidden file")
+    {
+        RawFileResult::Error(msg) => assert_eq!(msg, "Forbidden"),
+        _ => panic!("expected Error"),
+    }
+
+    let recorded = mock.recorded_requests();
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(
+        recorded[0].headers.get("Accept").map(String::as_str),
+        Some("application/vnd.github.raw")
+    );
 }
