@@ -7,10 +7,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
-use crate::fetcher::{api_error_message, fetch_repo_files, FetchedRepoFiles};
+mod fetcher;
+
+use self::fetcher::{fetch_repo_files, FetchedRepoFiles};
 use crate::plan_store::{MergeSettings, PlanAction, PlanStore, PlannedAction};
 use crate::rulesets::{plan_repo_protection, RepoProtectionContext};
-use crate::transport::{ApiRequest, ApiResponse, CommandOutput, Method, Transport, TransportError};
+use crate::transport::{
+    api_error_message, ApiRequest, ApiResponse, CommandOutput, Method, Transport, TransportError,
+};
 
 pub const DEFAULT_MAX_CONCURRENT_REPOS: usize = 6;
 pub const DEFAULT_MAX_IN_FLIGHT_HTTP: usize = 16;

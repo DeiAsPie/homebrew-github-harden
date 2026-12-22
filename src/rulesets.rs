@@ -6,9 +6,8 @@ use crate::checks::{
     find_repo_checks, plan_privacy_guard, GuardDiscoveryContext, GITHUB_ACTIONS_APP_ID,
     GUARD_CHECK_NAMES, GUARD_PATH,
 };
-use crate::fetcher::api_error_message;
 use crate::plan_store::{PlanAction, PlanStore, PlannedAction};
-use crate::transport::{ApiRequest, Method, Transport, TransportError};
+use crate::transport::{api_error_message, ApiRequest, Method, Transport, TransportError};
 
 pub const STANDARD_RULESETS: [&str; 3] = [
     "agent-no-force-signed",
