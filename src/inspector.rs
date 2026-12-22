@@ -7,10 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
-use crate::checks::{plan_repo_checks, ChecksContext};
-use crate::fetcher::{fetch_repo_files, FetchedRepoFiles};
+mod fetcher;
+
+use self::fetcher::{fetch_repo_files, FetchedRepoFiles};
 use crate::plan_store::{MergeSettings, PlanAction, PlanStore, PlannedAction};
-use crate::rulesets::{plan_repo_rulesets, RulesetContext};
+use crate::rulesets::{plan_repo_protection, RepoProtectionContext};
 use crate::transport::{
     api_error_message, ApiRequest, ApiResponse, CommandOutput, Method, Transport, TransportError,
 };
@@ -437,22 +438,10 @@ async fn inspect_single_repo(
             .as_ref()
             .is_some_and(|(_, text)| codeowners_protects_workflows(text));
 
-    let ruleset_ctx = RulesetContext {
-        repo: full_name.to_string(),
-        default_branch: default_branch.to_string(),
-        has_branch: files.has_branch,
-        is_fork,
-        approvals,
-        require_codeowner_review,
-    };
-    let ruleset_outcome =
-        plan_repo_rulesets(transport, &ruleset_ctx, &mut outcome.store).await?;
-    if !ruleset_outcome.can_continue {
-        return Ok(outcome);
-    }
-
-    if !is_fork {
-        let actions_enabled = if actions_resp.is_success() {
+    let (actions_enabled, workflows) = if is_fork {
+        (None, BTreeMap::new())
+    } else {
+        let enabled = if actions_resp.is_success() {
             actions_resp
                 .json::<Value>()
                 .ok()
@@ -472,25 +461,32 @@ async fn inspect_single_repo(
                 (key, text.clone())
             })
             .collect();
-        let checks_ctx = ChecksContext {
-            repo: full_name.to_string(),
-            default_branch: default_branch.to_string(),
-            has_branch: files.has_branch,
-            is_private,
-            allow_forking,
-            is_org_owner,
-            actions_enabled,
-            rulesets: ruleset_outcome.rulesets,
-            workflows,
-            workflows_complete: !files.is_empty_repo && files.errors.is_empty(),
-        };
-        plan_repo_checks(transport, &checks_ctx, &mut outcome.store).await?;
+        (enabled, workflows)
+    };
+    let protection_ctx = RepoProtectionContext {
+        repo: full_name.to_string(),
+        default_branch: default_branch.to_string(),
+        has_branch: files.has_branch,
+        is_fork,
+        is_private,
+        allow_forking,
+        is_org_owner,
+        approvals,
+        require_codeowner_review,
+        actions_enabled,
+        workflows,
+        workflows_complete: !files.is_empty_repo && files.errors.is_empty(),
+    };
+    let protection_outcome =
+        plan_repo_protection(transport, &protection_ctx, &mut outcome.store).await?;
+    if !protection_outcome.can_continue {
+        return Ok(outcome);
     }
 
     outcome.store.plan_merge(
         full_name,
         merge_diff.as_deref(),
-        ruleset_outcome.blocked_by.as_deref(),
+        protection_outcome.blocked_by.as_deref(),
     );
 
     Ok(outcome)

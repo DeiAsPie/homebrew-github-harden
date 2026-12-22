@@ -1,7 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
+use crate::checks::{
+    find_repo_checks, plan_privacy_guard, GuardDiscoveryContext, GITHUB_ACTIONS_APP_ID,
+    GUARD_CHECK_NAMES, GUARD_PATH,
+};
 use crate::plan_store::{PlanAction, PlanStore, PlannedAction};
 use crate::transport::{api_error_message, ApiRequest, Method, Transport, TransportError};
 
@@ -14,23 +18,28 @@ pub const PR_RULESET: &str = "Protect default branch (merge commits only)";
 pub const CHECKS_RULESET: &str = "agent-required-checks";
 
 #[derive(Debug, Clone)]
-pub struct RulesetContext {
+pub struct RepoProtectionContext {
     pub repo: String,
     pub default_branch: String,
     pub has_branch: bool,
     pub is_fork: bool,
+    pub is_private: bool,
+    pub allow_forking: bool,
+    pub is_org_owner: bool,
     pub approvals: u64,
     pub require_codeowner_review: bool,
+    pub actions_enabled: Option<bool>,
+    pub workflows: BTreeMap<String, String>,
+    pub workflows_complete: bool,
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct RulesetOutcome {
+pub struct RepoProtectionOutcome {
     pub can_continue: bool,
-    pub rulesets: Vec<Value>,
     pub blocked_by: Option<String>,
 }
 
-pub fn pr_rule_json(approvals: u64, require_codeowner_review: bool) -> Value {
+fn pr_rule_json(approvals: u64, require_codeowner_review: bool) -> Value {
     json!({
         "type": "pull_request",
         "parameters": {
@@ -74,7 +83,7 @@ fn is_active_default_branch_ruleset_with_rule(
 ///
 /// Defaults to `true`, and returns `false` only when an active branch ruleset
 /// covering the default branch includes a `merge_queue` rule.
-pub fn strict_required_status_checks_policy(rulesets: &[Value], default_branch: &str) -> bool {
+fn strict_required_status_checks_policy(rulesets: &[Value], default_branch: &str) -> bool {
     !rulesets
         .iter()
         .any(|ruleset| is_active_default_branch_ruleset_with_rule(ruleset, default_branch, "merge_queue"))
@@ -97,7 +106,7 @@ fn classic_protection_json(approvals: u64, require_codeowner_review: bool) -> Va
     })
 }
 
-pub fn build_ruleset_body(
+fn build_ruleset_body(
     name: &str,
     custom_rules: Option<Vec<Value>>,
     enforcement: &str,
@@ -206,7 +215,7 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-pub fn pattern_covers(existing: &str, wanted: &str) -> bool {
+fn pattern_covers(existing: &str, wanted: &str) -> bool {
     if existing == "~ALL" || existing == wanted {
         return true;
     }
@@ -221,7 +230,7 @@ pub fn pattern_covers(existing: &str, wanted: &str) -> bool {
     existing.starts_with("refs/") && wanted.starts_with("refs/") && glob_matches(existing, wanted)
 }
 
-pub fn keep_wider_include(existing: &Value, mut wanted_body: Value) -> Value {
+fn keep_wider_include(existing: &Value, mut wanted_body: Value) -> Value {
     let existing_inc = sorted_strings(existing.pointer("/conditions/ref_name/include").and_then(Value::as_array));
     let wanted_inc = sorted_strings(
         wanted_body
@@ -284,7 +293,7 @@ fn extract_shape(rs: &Value) -> RulesetShape {
     }
 }
 
-pub fn diff_standard_shape(existing: &Value, wanted: &Value) -> Option<String> {
+fn diff_standard_shape(existing: &Value, wanted: &Value) -> Option<String> {
     let mut a = extract_shape(existing);
     let b = extract_shape(wanted);
     if b.include.len() == 1 && a.include.iter().any(|p| pattern_covers(p, &b.include[0])) {
@@ -525,12 +534,12 @@ pub async fn plan_org_rulesets(
     Ok(())
 }
 
-/// Plan repository rulesets, classic branch protection checks/warnings, and other-ruleset fixes.
-pub async fn plan_repo_rulesets(
+/// Plan repository rulesets, classic branch protection checks/warnings, privacy guard, and required checks.
+pub async fn plan_repo_protection(
     transport: &dyn Transport,
-    ctx: &RulesetContext,
+    ctx: &RepoProtectionContext,
     store: &mut PlanStore,
-) -> Result<RulesetOutcome, TransportError> {
+) -> Result<RepoProtectionOutcome, TransportError> {
     let owner = &ctx.repo;
     let base_path = format!("repos/{owner}");
     let branch = &ctx.default_branch;
@@ -629,9 +638,8 @@ pub async fn plan_repo_rulesets(
                 owner,
                 "no ruleset or merge setting change is planned, because the list is not complete",
             );
-            return Ok(RulesetOutcome {
+            return Ok(RepoProtectionOutcome {
                 can_continue: false,
-                rulesets: Vec::new(),
                 blocked_by,
             });
         }
@@ -702,9 +710,8 @@ pub async fn plan_repo_rulesets(
                 );
             }
 
-            return Ok(RulesetOutcome {
+            return Ok(RepoProtectionOutcome {
                 can_continue: false,
-                rulesets: Vec::new(),
                 blocked_by,
             });
         }
@@ -841,11 +848,400 @@ pub async fn plan_repo_rulesets(
         }
     }
 
-    Ok(RulesetOutcome {
+    if !ctx.is_fork {
+        plan_repo_required_checks(transport, ctx, &details, store).await?;
+    }
+
+    Ok(RepoProtectionOutcome {
         can_continue: true,
-        rulesets: details,
         blocked_by,
     })
+}
+
+fn guard_checks_json() -> Vec<Value> {
+    GUARD_CHECK_NAMES
+        .iter()
+        .map(|ctx| json!({ "context": ctx, "integration_id": GITHUB_ACTIONS_APP_ID }))
+        .collect()
+}
+
+fn find_repo_checks_ruleset(rulesets: &[Value]) -> Option<&Value> {
+    rulesets.iter().find(|r| {
+        r.get("name").and_then(Value::as_str) == Some(CHECKS_RULESET)
+            && r.get("source_type")
+                .and_then(Value::as_str)
+                .unwrap_or("Repository")
+                == "Repository"
+    })
+}
+
+fn remove_repo_guard_checks(
+    repo: &str,
+    rulesets: &[Value],
+    why: &str,
+    store: &mut PlanStore,
+) -> bool {
+    let Some(found) = find_repo_checks_ruleset(rulesets) else {
+        return false;
+    };
+    let guard_set: BTreeSet<&str> = GUARD_CHECK_NAMES.iter().copied().collect();
+    let existing_names: Vec<String> = found
+        .get("rules")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|r| r.get("type").and_then(Value::as_str) == Some("required_status_checks"))
+        .flat_map(|r| {
+            r.pointer("/parameters/required_status_checks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .filter_map(|c| c.get("context").and_then(Value::as_str))
+        .filter(|c| guard_set.contains(c))
+        .map(ToOwned::to_owned)
+        .collect();
+
+    if existing_names.is_empty() {
+        return false;
+    }
+
+    let mut rules: Vec<Value> = found
+        .get("rules")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut r| {
+            if r.get("type").and_then(Value::as_str) == Some("required_status_checks") {
+                if let Some(arr) = r
+                    .pointer_mut("/parameters/required_status_checks")
+                    .and_then(Value::as_array_mut)
+                {
+                    arr.retain(|c| {
+                        c.get("context")
+                            .and_then(Value::as_str)
+                            .is_none_or(|ctx| !guard_set.contains(ctx))
+                    });
+                }
+            }
+            r
+        })
+        .filter(|r| {
+            r.get("type").and_then(Value::as_str) != Some("required_status_checks")
+                || r.pointer("/parameters/required_status_checks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+        })
+        .collect();
+
+    let none_suffix = if rules.is_empty() {
+        " (no rule stays)"
+    } else {
+        ""
+    };
+    let body = json!({
+        "name": found.get("name").cloned().unwrap_or(Value::Null),
+        "target": found.get("target").cloned().unwrap_or(Value::Null),
+        "enforcement": found.get("enforcement").cloned().unwrap_or(Value::Null),
+        "bypass_actors": found.get("bypass_actors").cloned().unwrap_or_else(|| json!([])),
+        "conditions": found.get("conditions").cloned().unwrap_or_else(|| json!({})),
+        "rules": std::mem::take(&mut rules)
+    });
+
+    if let Some(id) = found.get("id").and_then(Value::as_u64) {
+        let names = existing_names.join(", ");
+        store.add_action(PlannedAction {
+            action: PlanAction::RemoveGuardChecks {
+                ruleset_id: id,
+                body,
+            },
+            repo: repo.to_string(),
+            text: format!(
+                "ruleset {CHECKS_RULESET}: remove the required checks {names}{none_suffix}: {GUARD_PATH} {why}"
+            ),
+            undo: None,
+            why: Some(format!("{GUARD_PATH} {why}")),
+        });
+        return true;
+    }
+
+    false
+}
+
+async fn plan_repo_required_checks(
+    transport: &dyn Transport,
+    ctx: &RepoProtectionContext,
+    rulesets: &[Value],
+    store: &mut PlanStore,
+) -> Result<(), TransportError> {
+    let repo = &ctx.repo;
+    let branch = &ctx.default_branch;
+
+    let guard_ctx = GuardDiscoveryContext {
+        repo: ctx.repo.clone(),
+        default_branch: ctx.default_branch.clone(),
+        has_branch: ctx.has_branch,
+        is_private: ctx.is_private,
+        allow_forking: ctx.allow_forking,
+        is_org_owner: ctx.is_org_owner,
+        actions_enabled: ctx.actions_enabled,
+        workflows: ctx.workflows.clone(),
+        workflows_complete: ctx.workflows_complete,
+    };
+    // `None`: the Actions setting cannot be read, and the findings say so.
+    let Some(guard_status) = plan_privacy_guard(transport, &guard_ctx, store).await? else {
+        return Ok(());
+    };
+    let removed = guard_status
+        .remove_guard_reason
+        .is_some_and(|why| remove_repo_guard_checks(repo, rulesets, &why, store));
+    if let Some(action) = guard_status.pending_action {
+        store.add_action(action);
+    }
+    if removed {
+        return Ok(());
+    }
+    if guard_status.actions_enabled != Some(true) {
+        store.add_report(repo, "required checks: skipped, Actions is off");
+        return Ok(());
+    }
+
+    let checks_res = find_repo_checks(
+        transport,
+        repo,
+        branch,
+        guard_status.guard_ready,
+        &ctx.workflows,
+    )
+    .await?;
+    for msg in checks_res.reports {
+        store.add_report(repo, &msg);
+    }
+
+    let found = find_repo_checks_ruleset(rulesets);
+    let have: Vec<Value> = found
+        .and_then(|f| f.get("rules").and_then(Value::as_array))
+        .into_iter()
+        .flatten()
+        .filter(|r| r.get("type").and_then(Value::as_str) == Some("required_status_checks"))
+        .flat_map(|r| {
+            r.pointer("/parameters/required_status_checks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .cloned()
+        })
+        .collect();
+
+    let guard = if guard_status.guard_ready {
+        guard_checks_json()
+    } else {
+        Vec::new()
+    };
+
+    let discovered: Vec<Value> = checks_res
+        .require
+        .iter()
+        .map(|c| json!({ "context": c.context, "integration_id": c.integration_id }))
+        .collect();
+
+    if checks_res.known {
+        let mut wanted_names: BTreeSet<String> = BTreeSet::new();
+        for c in discovered.iter().chain(guard.iter()) {
+            if let Some(ctx_name) = c.get("context").and_then(Value::as_str) {
+                wanted_names.insert(ctx_name.to_string());
+            }
+        }
+        let stale: Vec<String> = have
+            .iter()
+            .filter_map(|c| c.get("context").and_then(Value::as_str))
+            .filter(|ctx_name| !wanted_names.contains(*ctx_name))
+            .map(|s| json!(s).to_string())
+            .collect();
+        if !stale.is_empty() {
+            store.add_report(
+                repo,
+                &format!(
+                    "required checks: ruleset {CHECKS_RULESET} requires {}, not in the wanted list: https://github.com/{repo}/rules",
+                    stale.join(", ")
+                ),
+            );
+        }
+    }
+
+    let guard_names: BTreeSet<&str> = GUARD_CHECK_NAMES.iter().copied().collect();
+    let mut combined = Vec::new();
+    if !guard.is_empty() {
+        combined.extend(guard);
+        combined.extend(discovered.iter().cloned());
+        combined.extend(have);
+    } else if !discovered.is_empty() {
+        combined.extend(discovered.iter().cloned());
+        combined.extend(have.into_iter().filter(|c| {
+            c.get("context")
+                .and_then(Value::as_str)
+                .is_some_and(|ctx_name| guard_names.contains(ctx_name))
+        }));
+    }
+
+    let mut seen_ctx = BTreeSet::new();
+    let mut wanted = Vec::new();
+    for item in combined {
+        if let Some(ctx_name) = item.get("context").and_then(Value::as_str) {
+            if seen_ctx.insert(ctx_name.to_string()) {
+                wanted.push(item);
+            }
+        }
+    }
+
+    if wanted.is_empty() {
+        if checks_res.known && checks_res.excluded.is_empty() {
+            store.add_report(repo, "required checks: skipped, no check qualifies");
+        }
+        return Ok(());
+    }
+
+    let names_str = wanted
+        .iter()
+        .filter_map(|c| c.get("context").and_then(Value::as_str))
+        .map(|s| json!(s).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let from = if !discovered.is_empty() {
+        format!(
+            " (from pull request #{})",
+            checks_res.number.unwrap_or_default()
+        )
+    } else {
+        String::new()
+    };
+
+    let strict = strict_required_status_checks_policy(rulesets, branch);
+    let body = build_ruleset_body(
+        CHECKS_RULESET,
+        Some(vec![json!({
+            "type": "required_status_checks",
+            "parameters": {
+                "strict_required_status_checks_policy": strict,
+                "required_status_checks": wanted
+            }
+        })]),
+        "active",
+        None,
+        0,
+        false,
+    );
+
+    let Some(existing) = found else {
+        store.add_action(PlannedAction {
+            action: PlanAction::RequireStatusChecks {
+                method: Method::Post,
+                path: format!("repos/{repo}/rulesets"),
+                body,
+            },
+            repo: repo.to_string(),
+            text: format!("create ruleset {CHECKS_RULESET}: require {names_str}{from}"),
+            undo: None,
+            why: None,
+        });
+        return Ok(());
+    };
+
+    if let Some(diff) = diff_checks_ruleset(existing, &body) {
+        if let Some(id) = existing.get("id").and_then(Value::as_u64) {
+            let put_body = keep_wider_include(existing, body);
+            store.add_action(PlannedAction {
+                action: PlanAction::RequireStatusChecks {
+                    method: Method::Put,
+                    path: format!("repos/{repo}/rulesets/{id}"),
+                    body: put_body,
+                },
+                repo: repo.to_string(),
+                text: format!("update ruleset {CHECKS_RULESET} (id {id}): {diff}"),
+                undo: None,
+                why: None,
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn diff_checks_ruleset(existing: &Value, wanted: &Value) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(base_diff) = diff_standard_shape(existing, wanted) {
+        parts.push(base_diff);
+    }
+
+    let existing_strict = existing
+        .get("rules")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|r| r.get("type").and_then(Value::as_str) == Some("required_status_checks"))
+        .filter_map(|r| {
+            r.pointer("/parameters/strict_required_status_checks_policy")
+                .and_then(Value::as_bool)
+        })
+        .collect::<Vec<_>>();
+    let wanted_strict = wanted
+        .get("rules")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|r| r.get("type").and_then(Value::as_str) == Some("required_status_checks"))
+        .filter_map(|r| {
+            r.pointer("/parameters/strict_required_status_checks_policy")
+                .and_then(Value::as_bool)
+        })
+        .collect::<Vec<_>>();
+    if existing_strict != wanted_strict {
+        parts.push(format!(
+            "strict {} -> {}",
+            json!(existing_strict),
+            json!(wanted_strict)
+        ));
+    }
+
+    let extract_checks = |rs: &Value| -> Vec<(String, u64)> {
+        let mut out: Vec<(String, u64)> = rs
+            .get("rules")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|r| r.get("type").and_then(Value::as_str) == Some("required_status_checks"))
+            .flat_map(|r| {
+                r.pointer("/parameters/required_status_checks")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+            })
+            .filter_map(|c| {
+                let ctx = c.get("context").and_then(Value::as_str)?.to_string();
+                let id = c.get("integration_id").and_then(Value::as_u64).unwrap_or(0);
+                Some((ctx, id))
+            })
+            .collect();
+        out.sort();
+        out
+    };
+
+    let a_checks = extract_checks(existing);
+    let b_checks = extract_checks(wanted);
+    if a_checks != b_checks {
+        parts.push(format!(
+            "checks {} -> {}",
+            json!(a_checks),
+            json!(b_checks)
+        ));
+    }
+
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("; "))
+    }
 }
 
 struct OtherAssessment {
