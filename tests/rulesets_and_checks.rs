@@ -1,14 +1,12 @@
 use std::collections::BTreeMap;
 
-use github_harden::checks::{
-    plan_repo_checks, ChecksContext, GUARD_BRANCH, GUARD_PATH, GUARD_WORKFLOW,
-};
+use github_harden::checks::{GUARD_BRANCH, GUARD_PATH, GUARD_WORKFLOW};
 use github_harden::plan_store::{ApplyMode, PlanAction, PlanStore, PlannedAction};
 use github_harden::rulesets::{
-    plan_org_rulesets, plan_repo_rulesets, strict_required_status_checks_policy, RulesetContext,
+    plan_org_rulesets, plan_repo_protection, RepoProtectionContext,
 };
 use github_harden::transport::{Method, MockTransport};
-use serde_json::json;
+use serde_json::{json, Value};
 
 #[tokio::test]
 async fn test_unified_rulesets_diff_org_evaluate_promote_and_classic_warnings() {
@@ -147,20 +145,26 @@ async fn test_unified_rulesets_diff_org_evaluate_promote_and_classic_warnings() 
         );
 
     let mut repo_store = PlanStore::new();
-    let outcome = plan_repo_rulesets(
+    let outcome = plan_repo_protection(
         &repo_mock,
-        &RulesetContext {
+        &RepoProtectionContext {
             repo: "acme/app".to_string(),
             default_branch: "main".to_string(),
             has_branch: true,
             is_fork: false,
+            is_private: false,
+            allow_forking: true,
+            is_org_owner: true,
             approvals: 1,
             require_codeowner_review: true,
+            actions_enabled: Some(false),
+            workflows: BTreeMap::new(),
+            workflows_complete: true,
         },
         &mut repo_store,
     )
     .await
-    .expect("plan repo rulesets");
+    .expect("plan repo protection");
 
     assert!(outcome.can_continue);
     assert!(outcome.blocked_by.is_none());
@@ -260,6 +264,18 @@ jobs:
         .expect("mock no mq")
         .with_http_json(
             Method::Get,
+            "repos/acme/app/branches/main/protection",
+            404,
+            json!({ "message": "Branch not protected" }),
+        )
+        .with_http_json(
+            Method::Get,
+            "repos/acme/app/rulesets?per_page=100",
+            200,
+            json!([]),
+        )
+        .with_http_json(
+            Method::Get,
             "repos/acme/app/actions/workflows/privacy-guard.yml",
             200,
             json!({ "state": "active" }),
@@ -316,29 +332,38 @@ jobs:
         );
 
     let mut store_no_mq = PlanStore::new();
-    plan_repo_checks(
+    plan_repo_protection(
         &mock_no_mq,
-        &ChecksContext {
+        &RepoProtectionContext {
             repo: "acme/app".to_string(),
             default_branch: "main".to_string(),
             has_branch: true,
+            is_fork: false,
             is_private: false,
             allow_forking: true,
             is_org_owner: true,
+            approvals: 1,
+            require_codeowner_review: false,
             actions_enabled: Some(true),
-            rulesets: vec![],
             workflows: workflows.clone(),
             workflows_complete: true,
         },
         &mut store_no_mq,
     )
     .await
-    .expect("plan checks without merge_queue");
+    .expect("plan protection without merge_queue");
 
     let create_rec = store_no_mq
         .records()
         .iter()
-        .find(|r| r.method == Some(Method::Post) && r.path == "repos/acme/app/rulesets")
+        .find(|r| {
+            r.method == Some(Method::Post)
+                && r.path == "repos/acme/app/rulesets"
+                && r.body
+                    .as_ref()
+                    .and_then(|b| b["name"].as_str())
+                    == Some("agent-required-checks")
+        })
         .expect("create agent-required-checks ruleset");
     let params = &create_rec.body.as_ref().unwrap()["rules"][0]["parameters"];
     assert_eq!(params["strict_required_status_checks_policy"], true);
@@ -393,6 +418,30 @@ jobs:
         .expect("mock mq priv")
         .with_http_json(
             Method::Get,
+            "repos/acme/priv/branches/main/protection",
+            404,
+            json!({ "message": "Branch not protected" }),
+        )
+        .with_http_json(
+            Method::Get,
+            "repos/acme/priv/rulesets?per_page=100",
+            200,
+            json!([{ "id": 900 }, { "id": 901 }]),
+        )
+        .with_http_json(
+            Method::Get,
+            "repos/acme/priv/rulesets/900",
+            200,
+            merge_queue_ruleset,
+        )
+        .with_http_json(
+            Method::Get,
+            "repos/acme/priv/rulesets/901",
+            200,
+            existing_checks_ruleset,
+        )
+        .with_http_json(
+            Method::Get,
             "orgs/acme",
             200,
             json!({ "members_can_fork_private_repositories": false }),
@@ -443,24 +492,26 @@ jobs:
         );
 
     let mut store_mq = PlanStore::new();
-    plan_repo_checks(
+    plan_repo_protection(
         &mock_mq_priv,
-        &ChecksContext {
+        &RepoProtectionContext {
             repo: "acme/priv".to_string(),
             default_branch: "main".to_string(),
             has_branch: true,
+            is_fork: false,
             is_private: true,
             allow_forking: false,
             is_org_owner: true,
+            approvals: 1,
+            require_codeowner_review: false,
             actions_enabled: Some(true),
-            rulesets: vec![merge_queue_ruleset, existing_checks_ruleset],
             workflows: priv_workflows,
             workflows_complete: true,
         },
         &mut store_mq,
     )
     .await
-    .expect("plan checks with merge_queue");
+    .expect("plan protection with merge_queue");
 
     assert!(
         !store_mq.records().iter().any(|r| r.method.is_none()),
@@ -657,47 +708,260 @@ async fn test_send_guard_asks_private_email_confirm_once_across_multiple_repos()
     assert_eq!(mock.recorded_confirms().len(), 2);
 }
 
-#[test]
-fn test_strict_required_status_checks_policy_matches_active_default_branch_merge_queue() {
-    assert!(strict_required_status_checks_policy(&[], "main"));
+/// Plans the protection of a repository that has the given rulesets, and returns
+/// `strict_required_status_checks_policy` from the planned `agent-required-checks` ruleset.
+async fn planned_strict_policy(case: &str, rulesets: &[Value]) -> bool {
+    let ci_yaml = "name: CI\non:\n  pull_request:\n    branches: [main]\njobs:\n  lint:\n    name: Lint\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo lint\n";
+    let mut workflows = BTreeMap::new();
+    workflows.insert(".github/workflows/ci.yml".to_string(), ci_yaml.to_string());
+    workflows.insert(
+        GUARD_PATH.to_string(),
+        GUARD_WORKFLOW.trim_end_matches('\n').to_string(),
+    );
 
-    let eval_mq = vec![json!({
-        "target": "branch",
-        "enforcement": "evaluate",
-        "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"] } },
-        "rules": [{ "type": "merge_queue" }]
-    })];
-    assert!(strict_required_status_checks_policy(&eval_mq, "main"));
-
-    let tag_mq = vec![json!({
-        "target": "tag",
-        "enforcement": "active",
-        "conditions": { "ref_name": { "include": ["~ALL"] } },
-        "rules": [{ "type": "merge_queue" }]
-    })];
-    assert!(strict_required_status_checks_policy(&tag_mq, "main"));
-
-    let feature_branch_mq = vec![json!({
-        "target": "branch",
-        "enforcement": "active",
-        "conditions": { "ref_name": { "include": ["refs/heads/feature"] } },
-        "rules": [{ "type": "merge_queue" }]
-    })];
-    assert!(strict_required_status_checks_policy(
-        &feature_branch_mq,
-        "main"
-    ));
-
-    for include_pattern in ["~ALL", "~DEFAULT_BRANCH", "refs/heads/main"] {
-        let active_mq = vec![json!({
-            "target": "branch",
-            "enforcement": "active",
-            "conditions": { "ref_name": { "include": [include_pattern] } },
-            "rules": [{ "type": "merge_queue" }]
-        })];
-        assert!(
-            !strict_required_status_checks_policy(&active_mq, "main"),
-            "expected strict=false for active merge_queue on {include_pattern}"
+    let ids: Vec<Value> = rulesets.iter().map(|r| json!({ "id": r["id"] })).collect();
+    let mut mock = MockTransport::new()
+        .expect("mock")
+        .with_http_json(
+            Method::Get,
+            "repos/acme/app/branches/main/protection",
+            404,
+            json!({ "message": "Branch not protected" }),
+        )
+        .with_http_json(
+            Method::Get,
+            "repos/acme/app/rulesets?per_page=100",
+            200,
+            json!(ids),
+        )
+        .with_http_json(
+            Method::Get,
+            "repos/acme/app/actions/workflows/privacy-guard.yml",
+            200,
+            json!({ "state": "active" }),
+        )
+        .with_http_json(
+            Method::Get,
+            "repos/acme/app/pulls?state=closed&sort=updated&direction=desc&per_page=100",
+            200,
+            json!([{
+                "number": 42,
+                "merged_at": "2026-01-01T00:00:00Z",
+                "base": { "ref": "main" },
+                "head": { "sha": "head42" },
+                "user": { "login": "alice" }
+            }]),
+        )
+        .with_http_json(
+            Method::Get,
+            "repos/acme/app/commits/head42/check-runs?per_page=100",
+            200,
+            json!({
+                "check_runs": [
+                    { "name": "Lint", "conclusion": "success", "app": { "slug": "github-actions", "id": 15368 }, "check_suite": { "id": 500 } },
+                    { "name": "guard-noreply-email", "conclusion": "success", "app": { "slug": "github-actions", "id": 15368 }, "check_suite": { "id": 501 } }
+                ]
+            }),
+        )
+        .with_http_json(
+            Method::Get,
+            "repos/acme/app/actions/runs?head_sha=head42&per_page=100",
+            200,
+            json!({
+                "workflow_runs": [
+                    { "check_suite_id": 500, "event": "pull_request", "path": ".github/workflows/ci.yml@refs/pull/42/merge", "workflow_id": 77 }
+                ]
+            }),
+        )
+        .with_http_json(
+            Method::Get,
+            "repos/acme/app/actions/workflows/77",
+            200,
+            json!({ "state": "active" }),
+        );
+    for ruleset in rulesets {
+        mock = mock.with_http_json(
+            Method::Get,
+            format!("repos/acme/app/rulesets/{}", ruleset["id"]),
+            200,
+            ruleset.clone(),
         );
     }
+
+    let mut store = PlanStore::new();
+    plan_repo_protection(
+        &mock,
+        &RepoProtectionContext {
+            repo: "acme/app".to_string(),
+            default_branch: "main".to_string(),
+            has_branch: true,
+            is_fork: false,
+            is_private: false,
+            allow_forking: true,
+            is_org_owner: true,
+            approvals: 1,
+            require_codeowner_review: false,
+            actions_enabled: Some(true),
+            workflows,
+            workflows_complete: true,
+        },
+        &mut store,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{case}: plan repo protection: {e:?}"));
+
+    let create_rec = store
+        .records()
+        .iter()
+        .find(|r| {
+            r.method == Some(Method::Post)
+                && r.path == "repos/acme/app/rulesets"
+                && r.body.as_ref().and_then(|b| b["name"].as_str())
+                    == Some("agent-required-checks")
+        })
+        .unwrap_or_else(|| panic!("{case}: no agent-required-checks ruleset is planned"));
+    create_rec.body.as_ref().unwrap()["rules"][0]["parameters"]
+        ["strict_required_status_checks_policy"]
+        .as_bool()
+        .unwrap_or_else(|| panic!("{case}: the planned ruleset has no strict policy value"))
+}
+
+#[tokio::test]
+async fn test_strict_required_status_checks_policy_matches_active_default_branch_merge_queue() {
+    let merge_queue = |target: &str, enforcement: &str, include: &str| {
+        json!({
+            "id": 900,
+            "name": "mq",
+            "target": target,
+            "enforcement": enforcement,
+            "conditions": { "ref_name": { "include": [include], "exclude": [] } },
+            "rules": [{ "type": "merge_queue" }]
+        })
+    };
+    let cases: Vec<(&str, Vec<Value>, bool)> = vec![
+        ("no ruleset", vec![], true),
+        (
+            "merge queue in evaluate mode",
+            vec![merge_queue("branch", "evaluate", "~DEFAULT_BRANCH")],
+            true,
+        ),
+        (
+            "merge queue on a tag target",
+            vec![merge_queue("tag", "active", "~ALL")],
+            true,
+        ),
+        (
+            "merge queue on a feature branch",
+            vec![merge_queue("branch", "active", "refs/heads/feature")],
+            true,
+        ),
+        (
+            "active merge queue on ~ALL",
+            vec![merge_queue("branch", "active", "~ALL")],
+            false,
+        ),
+        (
+            "active merge queue on ~DEFAULT_BRANCH",
+            vec![merge_queue("branch", "active", "~DEFAULT_BRANCH")],
+            false,
+        ),
+        (
+            "active merge queue on refs/heads/main",
+            vec![merge_queue("branch", "active", "refs/heads/main")],
+            false,
+        ),
+    ];
+
+    for (case, rulesets, expected) in cases {
+        assert_eq!(
+            planned_strict_policy(case, &rulesets).await,
+            expected,
+            "strict policy for case: {case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_missing_guard_workflow_plans_check_removal_before_guard_pull_request() {
+    let existing_checks_ruleset = json!({
+        "id": 901,
+        "name": "agent-required-checks",
+        "source_type": "Repository",
+        "target": "branch",
+        "enforcement": "active",
+        "bypass_actors": [],
+        "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+        "rules": [{
+            "type": "required_status_checks",
+            "parameters": {
+                "strict_required_status_checks_policy": true,
+                "required_status_checks": [
+                    { "context": "Lint", "integration_id": 15368 },
+                    { "context": "guard-noreply-email", "integration_id": 15368 }
+                ]
+            }
+        }]
+    });
+    let mock = MockTransport::new()
+        .expect("mock")
+        .with_http_json(
+            Method::Get,
+            "repos/acme/app/branches/main/protection",
+            404,
+            json!({ "message": "Branch not protected" }),
+        )
+        .with_http_json(
+            Method::Get,
+            "repos/acme/app/rulesets?per_page=100",
+            200,
+            json!([{ "id": 901 }]),
+        )
+        .with_http_json(
+            Method::Get,
+            "repos/acme/app/rulesets/901",
+            200,
+            existing_checks_ruleset,
+        )
+        .with_http_json(
+            Method::Get,
+            &format!("repos/acme/app/pulls?state=open&head=acme:{GUARD_BRANCH}"),
+            200,
+            json!([]),
+        );
+
+    let mut store = PlanStore::new();
+    plan_repo_protection(
+        &mock,
+        &RepoProtectionContext {
+            repo: "acme/app".to_string(),
+            default_branch: "main".to_string(),
+            has_branch: true,
+            is_fork: false,
+            is_private: false,
+            allow_forking: true,
+            is_org_owner: true,
+            approvals: 1,
+            require_codeowner_review: false,
+            actions_enabled: Some(true),
+            workflows: BTreeMap::new(),
+            workflows_complete: true,
+        },
+        &mut store,
+    )
+    .await
+    .expect("plan repo protection");
+
+    let texts: Vec<&str> = store.records().iter().map(|r| r.text.as_str()).collect();
+    let removal = texts
+        .iter()
+        .position(|t| t.contains("remove the required checks guard-noreply-email"))
+        .unwrap_or_else(|| panic!("no removal of the guard checks is planned: {texts:?}"));
+    let guard_pr = texts
+        .iter()
+        .position(|t| t.starts_with("privacy guard: add "))
+        .unwrap_or_else(|| panic!("no privacy guard pull request is planned: {texts:?}"));
+    assert!(
+        removal < guard_pr,
+        "the removal of the guard checks must come before the guard pull request: {texts:?}"
+    );
 }
