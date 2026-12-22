@@ -988,6 +988,8 @@ fn account_scan_fixtures(mut mock: MockTransport, user_repos: serde_json::Value)
         )
         .with_http_json(Method::Get, "user/keys", 200, json!([{ "key": KEY }]))
         .with_http_json(Method::Get, "user/ssh_signing_keys", 200, json!([{ "key": KEY }]));
+    // The scan reads the user and the git login two times before the account
+    // audit, and the account audit reads the user two times more.
     for _ in 0..2 {
         mock = mock
             .with_http_json(Method::Get, "user", 200, json!({ "login": "alice", "type": "User" }))
@@ -1130,6 +1132,13 @@ async fn run_audit(mock: &MockTransport) -> (i32, String) {
     )
     .await
     .expect("run_app");
+    // Exit code 1 is an audit with findings that is not in a terminal.
+    let notice = if code == 1 {
+        "stdin is not a terminal: nothing is written. Run github-harden in a terminal to fix.\n"
+    } else {
+        ""
+    };
+    assert_eq!(String::from_utf8(err).expect("utf-8 notice"), notice);
     (code, String::from_utf8(out).expect("utf-8 output"))
 }
 
@@ -1307,8 +1316,8 @@ fn missing_file_findings() -> String {
 }
 
 // Each case has only the named finding, so the audit prints the text of an
-// audit with no finding. The fifth prune rule (merge settings held by the
-// classic branch lock) is in audit_extends_classic_protection_finding.
+// audit with no finding. The prune rule for merge settings that the classic
+// branch lock holds is in audit_extends_classic_protection_finding.
 #[tokio::test]
 async fn audit_hides_informational_findings() {
     let cases = [
