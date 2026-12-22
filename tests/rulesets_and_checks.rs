@@ -924,7 +924,7 @@ async fn test_missing_guard_workflow_plans_check_removal_before_guard_pull_reque
         )
         .with_http_json(
             Method::Get,
-            &format!("repos/acme/app/pulls?state=open&head=acme:{GUARD_BRANCH}"),
+            format!("repos/acme/app/pulls?state=open&head=acme:{GUARD_BRANCH}"),
             200,
             json!([]),
         );
