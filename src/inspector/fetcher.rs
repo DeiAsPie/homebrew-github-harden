@@ -41,36 +41,28 @@ const REPO_BATCH_QUERY: &str = r#"query($owner: String!, $name: String!) {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RepoBatch {
-    pub is_private: Option<bool>,
-    pub allow_forking: Option<bool>,
-    pub default_branch_ref: Option<DefaultBranchRef>,
-    pub dependabot_yml: Option<Value>,
-    pub dependabot_yaml: Option<Value>,
-    pub security_root: Option<Value>,
-    pub security_github: Option<Value>,
-    pub security_docs: Option<Value>,
-    pub dep_review: Option<Value>,
-    pub co_github: Option<BlobObject>,
-    pub co_root: Option<BlobObject>,
-    pub co_docs: Option<BlobObject>,
-    pub workflows: Option<WorkflowTree>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct DefaultBranchRef {
-    pub name: String,
+struct RepoBatch {
+    default_branch_ref: Option<Value>,
+    dependabot_yml: Option<Value>,
+    dependabot_yaml: Option<Value>,
+    security_root: Option<Value>,
+    security_github: Option<Value>,
+    security_docs: Option<Value>,
+    dep_review: Option<Value>,
+    co_github: Option<BlobObject>,
+    co_root: Option<BlobObject>,
+    co_docs: Option<BlobObject>,
+    workflows: Option<WorkflowTree>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BlobObject {
-    pub oid: Option<String>,
+struct BlobObject {
     #[serde(default)]
-    pub byte_size: u64,
+    byte_size: u64,
     #[serde(default)]
-    pub is_truncated: bool,
-    pub text: Option<String>,
+    is_truncated: bool,
+    text: Option<String>,
 }
 
 impl BlobObject {
@@ -80,33 +72,33 @@ impl BlobObject {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct WorkflowTree {
+struct WorkflowTree {
     #[serde(default)]
-    pub entries: Vec<WorkflowEntry>,
+    entries: Vec<WorkflowEntry>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct WorkflowEntry {
-    pub name: String,
+struct WorkflowEntry {
+    name: String,
     #[serde(rename = "type")]
-    pub entry_type: String,
-    pub object: Option<BlobObject>,
+    entry_type: String,
+    object: Option<BlobObject>,
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct FetchedRepoFiles {
-    pub is_empty_repo: bool,
-    pub has_branch: bool,
-    pub has_dependabot: Option<bool>,
-    pub has_security_md: Option<bool>,
-    pub has_dep_review: Option<bool>,
-    pub codeowners: Option<(String, String)>,
-    pub codeowners_checked: bool,
-    pub workflows: Vec<(String, String)>,
-    pub errors: Vec<String>,
+pub(super) struct FetchedRepoFiles {
+    pub(super) is_empty_repo: bool,
+    pub(super) has_branch: bool,
+    pub(super) has_dependabot: Option<bool>,
+    pub(super) has_security_md: Option<bool>,
+    pub(super) has_dep_review: Option<bool>,
+    pub(super) codeowners: Option<(String, String)>,
+    pub(super) codeowners_checked: bool,
+    pub(super) workflows: Vec<(String, String)>,
+    pub(super) errors: Vec<String>,
 }
 
-pub enum FileCheckResult {
+enum FileCheckResult {
     Exists,
     Missing,
     Error(String),
@@ -127,7 +119,7 @@ struct GraphQlData {
 /// Fetch repository file-existence entries and `.github/workflows` blobs in one GraphQL call.
 /// Returns `Ok(None)` when GraphQL fails (HTTP error, GraphQL `errors`, or null repository)
 /// so callers can fall back to REST.
-pub async fn fetch_repo_batch(
+async fn fetch_repo_batch(
     transport: &dyn Transport,
     full_name: &str,
 ) -> Result<Option<RepoBatch>, TransportError> {
@@ -157,7 +149,7 @@ pub async fn fetch_repo_batch(
 }
 
 /// Check if any candidate path exists via REST `contents/` endpoint.
-pub async fn rest_check_any_file(
+async fn rest_check_any_file(
     transport: &dyn Transport,
     full_name: &str,
     label: &str,
@@ -181,7 +173,7 @@ pub async fn rest_check_any_file(
 
 /// Fetch repository files using GraphQL batching, falling back to REST on GraphQL failure
 /// or per-blob when a blob is truncated or 0-byte.
-pub async fn fetch_repo_files(
+pub(super) async fn fetch_repo_files(
     transport: &dyn Transport,
     full_name: &str,
     default_branch: &str,
