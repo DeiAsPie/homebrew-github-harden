@@ -101,7 +101,6 @@ pub async fn inspect_org(
     transport: &dyn Transport,
     org: &str,
     store: &mut PlanStore,
-    org_urls: &mut Vec<String>,
 ) -> Result<(), TransportError> {
     let mem_resp = transport
         .request(ApiRequest::new(
@@ -219,7 +218,6 @@ pub async fn inspect_org(
                     "two-factor sign-in is not required: GitHub gives no API to set it: {url}"
                 ),
             );
-            org_urls.push(url);
         }
         None => {
             store.add_report(org, "cannot read the two-factor requirement");
@@ -874,21 +872,20 @@ pub async fn run_app(
                 }
             }
             let mut store = PlanStore::new();
-            let mut org_urls = Vec::new();
             for o in &orgs {
-                inspect_org(transport, o, &mut store, &mut org_urls).await?;
+                inspect_org(transport, o, &mut store).await?;
             }
-            let audit_res = AuditResult {
-                store: store.clone(),
-                scanned_repos: orgs,
-            };
             finalize_per_item_audit(
                 transport,
-                &login,
-                interactive,
-                details,
-                &audit_res,
-                &mut store,
+                FinalizeAuditOptions {
+                    login: &login,
+                    interactive,
+                    details,
+                    audit_res: AuditResult {
+                        store,
+                        scanned_repos: orgs,
+                    },
+                },
                 out,
                 err,
             )
@@ -909,17 +906,17 @@ pub async fn run_app(
             for f in &forks {
                 inspect_fork(transport, f, &since, &mut store).await?;
             }
-            let audit_res = AuditResult {
-                store: store.clone(),
-                scanned_repos: forks,
-            };
             finalize_per_item_audit(
                 transport,
-                &login,
-                interactive,
-                details,
-                &audit_res,
-                &mut store,
+                FinalizeAuditOptions {
+                    login: &login,
+                    interactive,
+                    details,
+                    audit_res: AuditResult {
+                        store,
+                        scanned_repos: forks,
+                    },
+                },
                 out,
                 err,
             )
@@ -959,15 +956,15 @@ pub async fn run_app(
                 non_interactive: !interactive,
                 ..Default::default()
             });
-            let mut result = inspector.inspect_repos(transport, &repos).await?;
-            let audit_res = result.clone();
+            let result = inspector.inspect_repos(transport, &repos).await?;
             finalize_per_item_audit(
                 transport,
-                &login,
-                interactive,
-                details,
-                &audit_res,
-                &mut result.store,
+                FinalizeAuditOptions {
+                    login: &login,
+                    interactive,
+                    details,
+                    audit_res: result,
+                },
                 out,
                 err,
             )
@@ -1009,27 +1006,23 @@ pub async fn run_app(
             let since = thirty_days_ago_ymd();
 
             let acc_report = audit_account(transport, &login).await?;
-            let mut store = PlanStore::new();
-            let mut org_urls = Vec::new();
-            for org in &orgs {
-                inspect_org(transport, org, &mut store, &mut org_urls).await?;
-            }
-
             let inspector = RepoInspector::new(InspectorConfig {
                 account_login: Some(login.clone()),
                 non_interactive: !interactive,
                 ..Default::default()
             });
-            let repo_res = inspector.inspect_repos(transport, &repos).await?;
-            store.merge(repo_res.store);
+            let scope = AuditScanScope {
+                inspector: &inspector,
+                orgs: &orgs,
+                repos: &repos,
+                forks: &forks,
+                since: &since,
+            };
+            let audit_res = scan_audit_scope(transport, &scope).await?;
 
-            for fork in &forks {
-                inspect_fork(transport, fork, &since, &mut store).await?;
-            }
-            audit_prune(&mut store);
-
-            let total_findings =
-                store.records().len() + store.reports().len() + acc_report.findings.len();
+            let total_findings = audit_res.store.records().len()
+                + audit_res.store.reports().len()
+                + acc_report.findings.len();
             if total_findings == 0 {
                 writeln!(
                     out,
@@ -1056,13 +1049,6 @@ pub async fn run_app(
                 forks.len()
             )?;
 
-            let mut scanned_all = orgs.clone();
-            scanned_all.extend(repo_res.scanned_repos);
-            scanned_all.extend(forks.clone());
-            let audit_res = AuditResult {
-                store: store.clone(),
-                scanned_repos: scanned_all,
-            };
             write!(out, "{}", format_audit_output(&audit_res, details))?;
             format_account_findings(&acc_report, out)?;
 
@@ -1074,7 +1060,7 @@ pub async fn run_app(
                 return Ok(1);
             }
 
-            let apply_report = store.apply(transport, ApplyMode::Grouped).await?;
+            let apply_report = audit_res.store.apply(transport, ApplyMode::Grouped).await?;
             let mut account_ran = false;
             let actionable_acc = acc_report
                 .findings
@@ -1098,17 +1084,7 @@ pub async fn run_app(
 
             if apply_report.applied_count > 0 || account_ran {
                 writeln!(out, "  Reading back what is still different...")?;
-                let mut readback = PlanStore::new();
-                let mut ignored_urls = Vec::new();
-                for org in &orgs {
-                    inspect_org(transport, org, &mut readback, &mut ignored_urls).await?;
-                }
-                let repo_rb = inspector.inspect_repos(transport, &repos).await?;
-                readback.merge(repo_rb.store);
-                for fork in &forks {
-                    inspect_fork(transport, fork, &since, &mut readback).await?;
-                }
-                audit_prune(&mut readback);
+                let rb_res = scan_audit_scope(transport, &scope).await?;
 
                 let readback_acc = if account_ran {
                     Some(audit_account(transport, &login).await?)
@@ -1116,8 +1092,8 @@ pub async fn run_app(
                     None
                 };
                 let rb_acc_count = readback_acc.as_ref().map_or(0, |a| a.findings.len());
-                if readback.records().is_empty()
-                    && readback.reports().is_empty()
+                if rb_res.store.records().is_empty()
+                    && rb_res.store.reports().is_empty()
                     && rb_acc_count == 0
                 {
                     writeln!(
@@ -1125,13 +1101,6 @@ pub async fn run_app(
                         "  All settings follow the recommended practice. Nothing to do."
                     )?;
                 } else {
-                    let mut rb_scanned = orgs;
-                    rb_scanned.extend(repo_rb.scanned_repos);
-                    rb_scanned.extend(forks);
-                    let rb_res = AuditResult {
-                        store: readback,
-                        scanned_repos: rb_scanned,
-                    };
                     write!(out, "{}", format_audit_output(&rb_res, details))?;
                     if let Some(ref rb_acc) = readback_acc {
                         format_account_findings(rb_acc, out)?;
@@ -1166,33 +1135,83 @@ async fn authenticate_from_git_config(
     Ok(Some(login))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn finalize_per_item_audit(
+struct AuditScanScope<'a> {
+    inspector: &'a RepoInspector,
+    orgs: &'a [String],
+    repos: &'a [String],
+    forks: &'a [String],
+    since: &'a str,
+}
+
+async fn scan_audit_scope(
     transport: &dyn Transport,
-    login: &str,
+    scope: &AuditScanScope<'_>,
+) -> Result<AuditResult, AppError> {
+    let mut store = PlanStore::new();
+    for org in scope.orgs {
+        inspect_org(transport, org, &mut store).await?;
+    }
+    let repo_res = scope.inspector.inspect_repos(transport, scope.repos).await?;
+    store.merge(repo_res.store);
+    for fork in scope.forks {
+        inspect_fork(transport, fork, scope.since, &mut store).await?;
+    }
+    audit_prune(&mut store);
+
+    let mut scanned_repos = scope.orgs.to_vec();
+    scanned_repos.extend(repo_res.scanned_repos);
+    scanned_repos.extend(scope.forks.iter().cloned());
+
+    Ok(AuditResult {
+        store,
+        scanned_repos,
+    })
+}
+
+struct FinalizeAuditOptions<'a> {
+    login: &'a str,
     interactive: bool,
     details: bool,
-    audit_res: &AuditResult,
-    store: &mut PlanStore,
+    audit_res: AuditResult,
+}
+
+async fn finalize_per_item_audit(
+    transport: &dyn Transport,
+    opts: FinalizeAuditOptions<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<i32, AppError> {
-    write!(out, "{}", format_audit_output(audit_res, details))?;
-    if !interactive {
+    write!(out, "{}", format_audit_output(&opts.audit_res, opts.details))?;
+    if !opts.interactive {
         writeln!(
             err,
             "stdin is not a terminal: nothing is written. Run this in a terminal."
         )?;
-        return Ok(if store.records().is_empty() && store.reports().is_empty() {
-            0
-        } else {
-            1
-        });
+        return Ok(
+            if opts.audit_res.store.records().is_empty()
+                && opts.audit_res.store.reports().is_empty()
+            {
+                0
+            } else {
+                1
+            },
+        );
     }
-    if !store.records().is_empty() {
-        let apply_report = store.apply(transport, ApplyMode::PerItem).await?;
+    if !opts.audit_res.store.records().is_empty() {
+        let apply_report = opts
+            .audit_res
+            .store
+            .apply(transport, ApplyMode::PerItem)
+            .await?;
         write_skipped(out, &apply_report.skipped)?;
-        write_undo_file(transport, login, &apply_report.undo_commands, details, out).await?;
+        write_undo_file(
+            transport,
+            opts.login,
+            &apply_report.undo_commands,
+            opts.details,
+            out,
+        )
+        .await?;
     }
     Ok(0)
 }
