@@ -36,6 +36,8 @@ fn repo_json(full_name: &str, private: bool, owner_type: &str) -> serde_json::Va
     })
 }
 
+// Written by hand, not with the production builder, so that the expected
+// shapes do not depend on the code under test.
 fn mock_ruleset_body(
     name: &str,
     custom_rules: Option<Vec<serde_json::Value>>,
@@ -78,6 +80,10 @@ fn mock_ruleset_body(
                     }
                 }),
             ]
+        }
+        "agent-required-checks" => {
+            include = "~DEFAULT_BRANCH";
+            custom_rules.unwrap_or_default()
         }
         _ => custom_rules.unwrap_or_default(),
     };

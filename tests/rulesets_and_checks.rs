@@ -227,7 +227,7 @@ async fn test_unified_rulesets_diff_org_evaluate_promote_and_classic_warnings() 
 }
 
 #[tokio::test]
-async fn test_plan_repo_checks_parses_yaml_and_handles_merge_queue_strict_policy() {
+async fn test_plan_repo_protection_parses_yaml_and_handles_merge_queue_strict_policy() {
     let ci_yaml = r#"
 name: CI
 on:
