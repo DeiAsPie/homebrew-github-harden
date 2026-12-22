@@ -348,7 +348,7 @@ fn diff_standard_shape(existing: &Value, wanted: &Value) -> Option<String> {
 
 async fn fetch_ruleset_list_and_details(
     transport: &dyn Transport,
-    owner: &str,
+    owner: &Owner,
     base_path: &str,
     scope_label: &str,
     store: &mut PlanStore,
@@ -390,7 +390,10 @@ async fn fetch_ruleset_list_and_details(
             } else {
                 format!("{scope_label} ")
             };
-            store.add_report(owner, &format!("cannot read {prefix}ruleset {id}: {msg}"));
+            store.add_finding(Finding::free_text(
+                owner.clone(),
+                format!("cannot read {prefix}ruleset {id}: {msg}"),
+            ));
         }
     }
 
@@ -499,7 +502,13 @@ pub async fn plan_org_rulesets(
     store: &mut PlanStore,
 ) -> Result<(), TransportError> {
     let base_path = format!("orgs/{org}");
-    match fetch_ruleset_list_and_details(transport, org, &base_path, "organisation", store).await? {
+    match fetch_ruleset_list_and_details(
+        transport,
+        &Owner::Organisation(org.to_string()),
+        &base_path,
+        "organisation",
+        store,
+    ).await? {
         Ok(details) => {
             plan_standard_rulesets(
                 &StandardRulesetScope {
@@ -515,10 +524,10 @@ pub async fn plan_org_rulesets(
             );
         }
         Err((0, _)) => {
-            store.add_report(
+            store.add_finding(Finding::for_organisation(
                 org,
                 "no organisation ruleset change is planned, because the list is not complete",
-            );
+            ));
         }
         Err((status, msg)) => {
             if status == 403
@@ -528,7 +537,7 @@ pub async fn plan_org_rulesets(
             {
                 // Plan does not support org rulesets; repo rulesets still apply.
             } else {
-                store.add_report(org, &format!("cannot read the organisation rulesets: {msg}"));
+                store.add_finding(Finding::for_organisation(org, format!("cannot read the organisation rulesets: {msg}")));
             }
         }
     }
@@ -564,12 +573,12 @@ pub async fn plan_repo_protection(
                     == Some(true)
                 {
                     blocked_by = Some(MergeBlocker::ClassicLinearHistory);
-                    store.add_report(
+                    store.add_finding(Finding::for_repository(
                         owner,
-                        &format!(
+                        format!(
                             "classic protection requires linear history (this stops merge commits): https://github.com/{owner}/settings/branches"
                         ),
-                    );
+                    ));
                 }
                 if classic.pointer("/lock_branch/enabled").and_then(Value::as_bool) == Some(true) {
                     blocked_by = Some(MergeBlocker::ClassicBranchLock);
@@ -593,12 +602,12 @@ pub async fn plan_repo_protection(
                             .and_then(Value::as_bool)
                             == Some(true);
                     if !dismiss || !last_push {
-                        store.add_report(
+                        store.add_finding(Finding::for_repository(
                             owner,
-                            &format!(
+                            format!(
                                 "classic protection on {branch} keeps old approvals after a new push: set dismiss stale reviews and last push approval: https://github.com/{owner}/settings/branches"
                             ),
-                        );
+                        ));
                     }
                     if ctx.require_codeowner_review
                         && reviews
@@ -606,24 +615,24 @@ pub async fn plan_repo_protection(
                             .and_then(Value::as_bool)
                             != Some(true)
                     {
-                        store.add_report(
+                        store.add_finding(Finding::for_repository(
                             owner,
-                            &format!(
+                            format!(
                                 "classic protection on {branch} does not require code owner review: enable require review from Code Owners: https://github.com/{owner}/settings/branches"
                             ),
-                        );
+                        ));
                     }
                     if classic
                         .pointer("/required_conversation_resolution/enabled")
                         .and_then(Value::as_bool)
                         != Some(true)
                     {
-                        store.add_report(
+                        store.add_finding(Finding::for_repository(
                             owner,
-                            &format!(
+                            format!(
                                 "classic protection on {branch} merges with open review threads: require conversation resolution: https://github.com/{owner}/settings/branches"
                             ),
-                        );
+                        ));
                     }
                 }
                 classic_present = true;
@@ -634,14 +643,20 @@ pub async fn plan_repo_protection(
         }
     }
 
-    let details = match fetch_ruleset_list_and_details(transport, owner, &base_path, "", store).await?
+    let details = match fetch_ruleset_list_and_details(
+        transport,
+        &Owner::Repository(owner.to_string()),
+        &base_path,
+        "",
+        store,
+    ).await?
     {
         Ok(d) => d,
         Err((0, _)) => {
-            store.add_report(
+            store.add_finding(Finding::for_repository(
                 owner,
                 "no ruleset or merge setting change is planned, because the list is not complete",
-            );
+            ));
             return Ok(RepoProtectionOutcome {
                 can_continue: false,
                 blocked_by,
@@ -649,10 +664,10 @@ pub async fn plan_repo_protection(
         }
         Err((_, msg)) => {
             if msg.contains("Upgrade to GitHub") {
-                store.add_report(
+                store.add_finding(Finding::for_repository(
                     owner,
                     "this plan gives no rulesets on this private repository (GitHub Pro or a public repository is necessary)",
-                );
+                ));
             } else if msg == "Not Found" && classic_err_msg == "Branch not protected" {
                 store.add_action(PlannedAction {
                     action: PlanAction::ProtectDefaultBranch {
@@ -678,40 +693,40 @@ pub async fn plan_repo_protection(
                         .and_then(Value::as_bool)
                         == Some(true)
                     {
-                        store.add_report(
+                        store.add_finding(Finding::for_repository(
                             owner,
-                            &format!("classic protection permits force push on {branch}"),
-                        );
+                            format!("classic protection permits force push on {branch}"),
+                        ));
                     }
                     if protection
                         .pointer("/allow_deletions/enabled")
                         .and_then(Value::as_bool)
                         == Some(true)
                     {
-                        store.add_report(
+                        store.add_finding(Finding::for_repository(
                             owner,
-                            &format!("classic protection permits deletion of {branch}"),
-                        );
+                            format!("classic protection permits deletion of {branch}"),
+                        ));
                     }
                 }
                 if !has_pr {
-                    store.add_report(
+                    store.add_finding(Finding::for_repository(
                         owner,
-                        &format!("classic protection on {branch} needs no pull request"),
-                    );
+                        format!("classic protection on {branch} needs no pull request"),
+                    ));
                 }
             } else {
-                store.add_report(
+                store.add_finding(Finding::for_repository(
                     owner,
-                    &format!("cannot read the rulesets: {msg}. No merge setting change is planned."),
-                );
+                    format!("cannot read the rulesets: {msg}. No merge setting change is planned."),
+                ));
             }
 
             if !ctx.is_fork && (msg.contains("Upgrade to GitHub") || msg == "Not Found") {
-                store.add_report(
+                store.add_finding(Finding::for_repository(
                     owner,
                     "privacy guard: not added, this repository has no rulesets that can require its checks",
-                );
+                ));
             }
 
             return Ok(RepoProtectionOutcome {
@@ -722,12 +737,12 @@ pub async fn plan_repo_protection(
     };
 
     if !branch.is_empty() && classic_present {
-        store.add_report(
+        store.add_finding(Finding::for_repository(
             owner,
-            &format!(
+            format!(
                 "classic branch protection on {branch} coexists with rulesets: verify rulesets cover its rules, then delete classic protection to avoid rule conflicts: https://github.com/{owner}/settings/branches"
             ),
-        );
+        ));
     }
 
     plan_standard_rulesets(
@@ -754,10 +769,10 @@ pub async fn plan_repo_protection(
     let mut add_pr = false;
     if !has_pr {
         if !ctx.has_branch {
-            store.add_report(
+            store.add_finding(Finding::for_repository(
                 owner,
                 "no commit yet: run this again after the first push to add the pull request rule",
-            );
+            ));
         } else if details.iter().any(|rs| {
             rs.get("name").and_then(Value::as_str) == Some(PR_RULESET)
                 && rs
@@ -816,13 +831,13 @@ pub async fn plan_repo_protection(
             .and_then(Value::as_str)
             .unwrap_or("Repository");
         if source_type != "Repository" {
-            store.add_report(
+            store.add_finding(Finding::for_repository(
                 owner,
-                &format!(
+                format!(
                     "organisation ruleset \"{name}\": {}. Ask an organisation owner.",
                     assessment.why
                 ),
-            );
+            ));
             if assessment.conflict {
                 blocked_by = Some(MergeBlocker::OrganisationRuleset(name.to_string()));
             }
@@ -1070,13 +1085,13 @@ async fn plan_repo_required_checks(
             .map(|s| json!(s).to_string())
             .collect();
         if !stale.is_empty() {
-            store.add_report(
+            store.add_finding(Finding::for_repository(
                 repo,
-                &format!(
+                format!(
                     "required checks: ruleset {CHECKS_RULESET} requires {}, not in the wanted list: https://github.com/{repo}/rules",
                     stale.join(", ")
                 ),
-            );
+            ));
         }
     }
 

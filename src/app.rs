@@ -110,20 +110,20 @@ pub async fn inspect_org(
         ))
         .await?;
     if !mem_resp.is_success() {
-        store.add_report(
+        store.add_finding(Finding::for_organisation(
             org,
             "cannot read your membership: not a member, or no access",
-        );
+        ));
         return Ok(());
     }
     let mem_val: Value = mem_resp.json().unwrap_or(Value::Null);
     let state = mem_val.get("state").and_then(Value::as_str).unwrap_or("");
     let role = mem_val.get("role").and_then(Value::as_str).unwrap_or("");
     if state != "active" || role != "admin" {
-        store.add_report(
+        store.add_finding(Finding::for_organisation(
             org,
-            &format!("you are not an owner ({state} {role}): ask an organisation owner. No change is possible."),
-        );
+            format!("you are not an owner ({state} {role}): ask an organisation owner. No change is possible."),
+        ));
         return Ok(());
     }
 
@@ -132,7 +132,7 @@ pub async fn inspect_org(
         .await?;
     if !info_resp.is_success() {
         let msg = api_error_message(info_resp.status, &info_resp.body);
-        store.add_report(org, &format!("cannot read the organisation: {msg}"));
+        store.add_finding(Finding::for_organisation(org, format!("cannot read the organisation: {msg}")));
         return Ok(());
     }
     let info: Value = info_resp.json().unwrap_or(Value::Null);
@@ -140,10 +140,10 @@ pub async fn inspect_org(
         .get("default_repository_permission")
         .and_then(Value::as_str)
     else {
-        store.add_report(
+        store.add_finding(Finding::for_organisation(
             org,
             "GitHub hides the settings: the token needs the admin:org scope (gh auth refresh --hostname github.com --scopes admin:org)",
-        );
+        ));
         return Ok(());
     };
 
@@ -213,15 +213,15 @@ pub async fn inspect_org(
         Some(true) => {}
         Some(false) => {
             let url = format!("https://github.com/organizations/{org}/settings/security");
-            store.add_report(
+            store.add_finding(Finding::for_organisation(
                 org,
-                &format!(
+                format!(
                     "two-factor sign-in is not required: GitHub gives no API to set it: {url}"
                 ),
-            );
+            ));
         }
         None => {
-            store.add_report(org, "cannot read the two-factor requirement");
+            store.add_finding(Finding::for_organisation(org, "cannot read the two-factor requirement"));
         }
     }
 
@@ -237,12 +237,12 @@ async fn plan_org_workflow_token(
     let resp = transport.request(ApiRequest::new(Method::Get, &path)).await?;
     if !resp.is_success() {
         let msg = api_error_message(resp.status, &resp.body);
-        store.add_report(
+        store.add_finding(Finding::for_organisation(
             org,
-            &format!(
+            format!(
                 "cannot read the workflow token setting: {msg}. An organisation owner may need to change it."
             ),
-        );
+        ));
         return Ok(());
     }
 
@@ -278,10 +278,10 @@ async fn plan_security_default(
         .await?;
     if !defaults_resp.is_success() {
         let msg = api_error_message(defaults_resp.status, &defaults_resp.body);
-        store.add_report(
+        store.add_finding(Finding::for_organisation(
             org,
-            &format!("cannot read the default security configuration: {msg}"),
-        );
+            format!("cannot read the default security configuration: {msg}"),
+        ));
         return Ok(());
     }
 
@@ -315,13 +315,13 @@ async fn plan_security_default(
                 format!("{target} ({name})")
             })
             .collect();
-        store.add_report(
+        store.add_finding(Finding::for_organisation(
             org,
-            &format!(
+            format!(
                 "a default security configuration covers only {} repositories: check it at https://github.com/organizations/{org}/settings/security_products",
                 covered.join(", ")
             ),
-        );
+        ));
         return Ok(());
     }
 
@@ -333,10 +333,10 @@ async fn plan_security_default(
         .await?;
     if !configs_resp.is_success() {
         let msg = api_error_message(configs_resp.status, &configs_resp.body);
-        store.add_report(
+        store.add_finding(Finding::for_organisation(
             org,
-            &format!("cannot read the security configurations: {msg}"),
-        );
+            format!("cannot read the security configurations: {msg}"),
+        ));
         return Ok(());
     }
 
@@ -347,22 +347,22 @@ async fn plan_security_default(
         .or_else(|| configs.first());
 
     let Some(cfg) = chosen else {
-        store.add_report(
+        store.add_finding(Finding::for_organisation(
             org,
-            &format!(
+            format!(
                 "GitHub gives no security configuration to use as the default: https://github.com/organizations/{org}/settings/security_products"
             ),
-        );
+        ));
         return Ok(());
     };
 
     let Some(id) = cfg.get("id").and_then(Value::as_u64) else {
-        store.add_report(
+        store.add_finding(Finding::for_organisation(
             org,
-            &format!(
+            format!(
                 "GitHub gives no security configuration to use as the default: https://github.com/organizations/{org}/settings/security_products"
             ),
-        );
+        ));
         return Ok(());
     };
     let name = cfg
@@ -399,7 +399,7 @@ pub async fn inspect_fork(
         .await?;
     if !repo_resp.is_success() {
         let msg = api_error_message(repo_resp.status, &repo_resp.body);
-        store.add_report(full_name, &format!("cannot read this repository: {msg}"));
+        store.add_finding(Finding::for_repository(full_name, format!("cannot read this repository: {msg}")));
         return Ok(());
     }
     let repo_val: Value = repo_resp.json().unwrap_or(Value::Null);
@@ -417,7 +417,7 @@ pub async fn inspect_fork(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if !is_fork || is_archived || !is_admin {
-        store.add_report(full_name, "not a fork, archived, or no admin right: no change");
+        store.add_finding(Finding::for_repository(full_name, "not a fork, archived, or no admin right: no change"));
         return Ok(());
     }
 
@@ -437,10 +437,10 @@ pub async fn inspect_fork(
         false
     } else {
         let msg = api_error_message(fixes_resp.status, &fixes_resp.body);
-        store.add_report(
+        store.add_finding(Finding::for_repository(
             full_name,
-            &format!("cannot read the security updates setting: {msg}"),
-        );
+            format!("cannot read the security updates setting: {msg}"),
+        ));
         return Ok(());
     };
 
@@ -452,7 +452,7 @@ pub async fn inspect_fork(
         .await?;
     if !actions_resp.is_success() {
         let msg = api_error_message(actions_resp.status, &actions_resp.body);
-        store.add_report(full_name, &format!("cannot read the Actions setting: {msg}"));
+        store.add_finding(Finding::for_repository(full_name, format!("cannot read the Actions setting: {msg}")));
         return Ok(());
     }
     let actions_val: Value = actions_resp.json().unwrap_or(Value::Null);
@@ -470,7 +470,7 @@ pub async fn inspect_fork(
             ))
             .await?;
         if !runs_resp.is_success() {
-            store.add_report(full_name, "cannot read the workflow runs");
+            store.add_finding(Finding::for_repository(full_name, "cannot read the workflow runs"));
             return Ok(());
         }
         let Some(total) = runs_resp
@@ -478,7 +478,7 @@ pub async fn inspect_fork(
             .ok()
             .and_then(|v| v.get("total_count").and_then(Value::as_u64))
         else {
-            store.add_report(full_name, "cannot read the workflow runs");
+            store.add_finding(Finding::for_repository(full_name, "cannot read the workflow runs"));
             return Ok(());
         };
         runs_count = total;
@@ -491,7 +491,7 @@ pub async fn inspect_fork(
         ))
         .await?;
     if !pulls_resp.is_success() {
-        store.add_report(full_name, "cannot read the open pull requests");
+        store.add_finding(Finding::for_repository(full_name, "cannot read the open pull requests"));
         return Ok(());
     }
     let pulls: Vec<Value> = pulls_resp.json().unwrap_or_default();
@@ -1002,7 +1002,7 @@ pub async fn run_app(
             let audit_res = scan_audit_scope(transport, &scope).await?;
 
             let total_findings = audit_res.store.records().len()
-                + audit_res.store.reports().len()
+                + audit_res.store.findings().len()
                 + acc_report.findings.len();
             if total_findings == 0 {
                 writeln!(
@@ -1074,7 +1074,7 @@ pub async fn run_app(
                 };
                 let rb_acc_count = readback_acc.as_ref().map_or(0, |a| a.findings.len());
                 if rb_res.store.records().is_empty()
-                    && rb_res.store.reports().is_empty()
+                    && rb_res.store.findings().is_empty()
                     && rb_acc_count == 0
                 {
                     writeln!(
@@ -1170,7 +1170,7 @@ async fn finalize_per_item_audit(
         )?;
         return Ok(
             if opts.audit_res.store.records().is_empty()
-                && opts.audit_res.store.reports().is_empty()
+                && opts.audit_res.store.findings().is_empty()
             {
                 0
             } else {

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
-use crate::findings::FindingKind;
+use crate::findings::{Finding, FindingKind};
 use crate::plan_store::{PlanAction, PlanStore, PlannedAction};
 use crate::transport::{
     api_error_message, fetch_raw_repo_file, ApiRequest, Method, RawFileResult, Transport,
@@ -117,26 +117,26 @@ pub(crate) async fn plan_privacy_guard(
         } else {
             let msg = api_error_message(resp.status, &resp.body);
             if !ctx.has_branch {
-                store.add_report(
+                store.add_finding(Finding::for_repository(
                     repo,
                     "privacy guard: no commit yet: run this again after the first push",
-                );
+                ));
             } else {
-                store.add_report(repo, "privacy guard: not added, cannot read the Actions setting");
+                store.add_finding(Finding::for_repository(repo, "privacy guard: not added, cannot read the Actions setting"));
             }
-            store.add_report(
+            store.add_finding(Finding::for_repository(
                 repo,
-                &format!("required checks: cannot read the Actions setting: {msg}"),
-            );
+                format!("required checks: cannot read the Actions setting: {msg}"),
+            ));
             return Ok(None);
         }
     }
 
     if !ctx.has_branch {
-        store.add_report(
+        store.add_finding(Finding::for_repository(
             repo,
             "privacy guard: no commit yet: run this again after the first push",
-        );
+        ));
     } else {
         match actions_enabled {
             Some(true) => {
@@ -178,36 +178,36 @@ pub(crate) async fn plan_privacy_guard(
 
                     let expected_text = GUARD_WORKFLOW.trim_end_matches('\n');
                     if text.trim_end_matches('\n') != expected_text {
-                        store.add_report(
+                        store.add_finding(Finding::for_repository(
                             repo,
-                            &format!(
+                            format!(
                                 "privacy guard: {GUARD_PATH} on {branch} differs from the wanted text: compare it, then update it (the guard fails a pull request that changes it: remove its two required checks first): https://github.com/{repo}/blob/{branch}/{GUARD_PATH}"
                             ),
-                        );
+                        ));
                     } else if state == "active" {
                         guard_ready = true;
                     } else if state.is_empty() {
-                        store.add_report(
+                        store.add_finding(Finding::for_repository(
                             repo,
-                            &format!("privacy guard: cannot read the state of the workflow {GUARD_PATH}"),
-                        );
+                            format!("privacy guard: cannot read the state of the workflow {GUARD_PATH}"),
+                        ));
                     }
 
                     if !state.is_empty() && state != "active" {
                         why = "is disabled".to_string();
-                        store.add_report(
+                        store.add_finding(Finding::for_repository(
                             repo,
-                            &format!(
+                            format!(
                                 "privacy guard: the workflow is disabled: enable it, then run again: https://github.com/{repo}/actions/workflows/privacy-guard.yml"
                             ),
-                        );
+                        ));
                     }
 
                     if !why.is_empty() {
                         remove_guard_reason = Some(format!("on {branch} {why}"));
                     }
                 } else if let Some(err) = guard_read_err {
-                    store.add_report(repo, &format!("privacy guard: cannot read {GUARD_PATH}: {err}"));
+                    store.add_finding(Finding::for_repository(repo, format!("privacy guard: cannot read {GUARD_PATH}: {err}")));
                 } else {
                     remove_guard_reason = Some(format!("on {branch} is missing"));
 
@@ -268,22 +268,22 @@ pub(crate) async fn plan_privacy_guard(
                             .await?;
                         if !pulls_resp.is_success() {
                             let msg = api_error_message(pulls_resp.status, &pulls_resp.body);
-                            store.add_report(
+                            store.add_finding(Finding::for_repository(
                                 repo,
-                                &format!("privacy guard: cannot read the pull requests: {msg}"),
-                            );
+                                format!("privacy guard: cannot read the pull requests: {msg}"),
+                            ));
                         } else {
                             let pr_num = pulls_resp
                                 .json::<Vec<Value>>()
                                 .ok()
                                 .and_then(|arr| arr.first().and_then(|v| v.get("number")).and_then(Value::as_u64));
                             if let Some(num) = pr_num {
-                                store.add_report(
+                                store.add_finding(Finding::for_repository(
                                     repo,
-                                    &format!(
+                                    format!(
                                         "privacy guard: pull request #{num} is open: merge it, then run again: https://github.com/{repo}/pull/{num}"
                                     ),
-                                );
+                                ));
                             } else {
                                 pending_action = Some(PlannedAction {
                                     action: PlanAction::PrivacyGuard {
@@ -304,10 +304,10 @@ pub(crate) async fn plan_privacy_guard(
             }
             Some(false) => {
                 remove_guard_reason = Some("cannot run, Actions is off".to_string());
-                store.add_report(repo, "privacy guard: not added, Actions is off");
+                store.add_finding(Finding::for_repository(repo, "privacy guard: not added, Actions is off"));
             }
             None => {
-                store.add_report(repo, "privacy guard: not added, cannot read the Actions setting");
+                store.add_finding(Finding::for_repository(repo, "privacy guard: not added, cannot read the Actions setting"));
             }
         }
     }

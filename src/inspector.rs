@@ -111,8 +111,8 @@ impl RepoOutcome {
         self.store.add_action(planned);
     }
 
-    fn add_report(&mut self, msg: impl Into<String>) {
-        self.store.add_report(&self.repo, &msg.into());
+    fn add_text(&mut self, msg: impl Into<String>) {
+        self.add_finding(FindingKind::FreeText(msg.into()));
     }
 
     fn add_finding(&mut self, kind: FindingKind) {
@@ -245,17 +245,17 @@ async fn inspect_single_repo(
         .await?;
     if !repo_resp.is_success() {
         let msg = api_error_message(repo_resp.status, &repo_resp.body);
-        outcome.add_report(format!("cannot read this repository: {msg}"));
+        outcome.add_text(format!("cannot read this repository: {msg}"));
         return Ok(outcome);
     }
 
     let repo: Value = repo_resp.json()?;
     if repo.get("archived").and_then(Value::as_bool) == Some(true) {
-        outcome.add_report("archived: GitHub makes it read only");
+        outcome.add_text("archived: GitHub makes it read only");
         return Ok(outcome);
     }
     if repo.pointer("/permissions/admin").and_then(Value::as_bool) != Some(true) {
-        outcome.add_report("no admin right: ask an organisation owner. No change is possible.");
+        outcome.add_text("no admin right: ask an organisation owner. No change is possible.");
         return Ok(outcome);
     }
 
@@ -501,7 +501,7 @@ async fn inspect_single_repo(
 fn apply_actions_permissions(full_name: &str, resp: &ApiResponse, outcome: &mut RepoOutcome) {
     if !resp.is_success() {
         let msg = api_error_message(resp.status, &resp.body);
-        outcome.add_report(format!("cannot read the Actions setting (SHA pins): {msg}"));
+        outcome.add_text(format!("cannot read the Actions setting (SHA pins): {msg}"));
         return;
     }
     let Ok(val) = resp.json::<Value>() else {
@@ -612,7 +612,7 @@ pub(crate) fn plan_workflow_token_action(
 fn apply_workflow_token(full_name: &str, resp: &ApiResponse, outcome: &mut RepoOutcome) {
     if !resp.is_success() {
         let msg = api_error_message(resp.status, &resp.body);
-        outcome.add_report(format!(
+        outcome.add_text(format!(
             "cannot read the workflow token setting: {msg}. An organisation owner may need to change it."
         ));
         return;
@@ -641,7 +641,7 @@ fn apply_fork_approval(
 ) {
     if !resp.is_success() {
         let msg = api_error_message(resp.status, &resp.body);
-        outcome.add_report(format!(
+        outcome.add_text(format!(
             "cannot read the setting for workflows from fork pull requests: {msg}"
         ));
         return;
@@ -729,7 +729,7 @@ fn apply_workflow_checks(
         }
         deploy_found = true;
         if !workflow_has_environment_key(text) {
-            outcome.add_report(format!(
+            outcome.add_text(format!(
                 "workflow {name} deploys without an environment key: the environment rules do not apply"
             ));
         }
@@ -772,11 +772,11 @@ async fn apply_environments(
         let msg = api_error_message(envs_resp.status, &envs_resp.body);
         let lower = msg.to_ascii_lowercase();
         if lower.contains("upgrade") || lower.contains("plan") || lower.contains("billing") {
-            outcome.add_report(
+            outcome.add_text(
                 "this plan gives no environment protection on this private repository (GitHub Pro, Team or a public repository is necessary)",
             );
         } else {
-            outcome.add_report(format!("cannot read the environments: {msg}"));
+            outcome.add_text(format!("cannot read the environments: {msg}"));
         }
         return Ok(());
     }
@@ -844,7 +844,7 @@ async fn apply_environments(
                         }
                     }
                 } else {
-                    outcome.add_report(format!("production reviewer: no GitHub user \"{login}\""));
+                    outcome.add_text(format!("production reviewer: no GitHub user \"{login}\""));
                 }
             }
         }
@@ -935,7 +935,7 @@ async fn apply_environments(
             .filter(|p| *p != default_branch)
             .collect();
         if !extra.is_empty() {
-            outcome.add_report(format!(
+            outcome.add_text(format!(
                 "environment {name} also allows deploys from {}: remove them at https://github.com/{full_name}/settings/environments",
                 extra.join(", ")
             ));
@@ -943,7 +943,7 @@ async fn apply_environments(
     }
 
     if !prod_found && deploy_found {
-        outcome.add_report(
+        outcome.add_text(
             "no production environment (name prod or production): create one, so a deploy needs approval",
         );
     }
@@ -1000,7 +1000,7 @@ fn apply_enabled_toggle(
 ) {
     if !resp.is_success() {
         let msg = api_error_message(resp.status, &resp.body);
-        outcome.add_report(format!(
+        outcome.add_text(format!(
             "cannot read the {} setting: {msg}",
             spec.setting_label
         ));
@@ -1062,14 +1062,14 @@ fn apply_vulnerability_alerts(full_name: &str, resp: &ApiResponse, outcome: &mut
         });
     } else {
         let msg = api_error_message(resp.status, &resp.body);
-        outcome.add_report(format!("cannot read the Dependabot alerts setting: {msg}"));
+        outcome.add_text(format!("cannot read the Dependabot alerts setting: {msg}"));
     }
 }
 
 fn apply_code_scanning(full_name: &str, resp: &ApiResponse, outcome: &mut RepoOutcome) {
     if !resp.is_success() {
         let msg = api_error_message(resp.status, &resp.body);
-        outcome.add_report(format!("cannot read the code scanning setting: {msg}"));
+        outcome.add_text(format!("cannot read the code scanning setting: {msg}"));
         return;
     }
     let Ok(val) = resp.json::<Value>() else {
@@ -1106,7 +1106,7 @@ fn apply_file_reports(
     outcome: &mut RepoOutcome,
 ) {
     for err in &files.errors {
-        outcome.add_report(err.clone());
+        outcome.add_text(err.clone());
     }
     if files.is_empty_repo {
         return;
@@ -1125,12 +1125,12 @@ fn apply_file_reports(
     if is_org_owner {
         if let Some((ref co_path, ref co_text)) = files.codeowners {
             if !codeowners_protects_workflows(co_text) {
-                outcome.add_report(format!(
+                outcome.add_text(format!(
                     "{co_path} does not protect .github/workflows/**: add a rule for /.github/workflows/ @owner"
                 ));
             }
         } else if files.codeowners_checked {
-            outcome.add_report(
+            outcome.add_text(
                 "no CODEOWNERS (.github/CODEOWNERS, CODEOWNERS, or docs/CODEOWNERS): add one covering /.github/workflows/ so code owner review can be required",
             );
         }
@@ -1172,7 +1172,7 @@ fn codeowners_protects_workflows(text: &str) -> bool {
 pub fn format_audit_output(result: &AuditResult, details: bool) -> String {
     let mut out = String::new();
     let (low_count, own_count) = result.store.counts();
-    let reports = result.store.reports();
+    let findings = result.store.findings();
 
     if details {
         let mut n = 0usize;
@@ -1183,11 +1183,11 @@ pub fn format_audit_output(result: &AuditResult, details: bool) -> String {
                 .iter()
                 .filter(|r| &r.repo == repo)
                 .collect();
-            let repo_reports: Vec<&str> = reports
+            let repo_findings: Vec<&Finding> = findings
                 .iter()
-                .filter_map(|r| r.strip_prefix(&format!("{repo}: ")))
+                .filter(|f| f.owner.name() == Some(repo.as_str()))
                 .collect();
-            if repo_records.is_empty() && repo_reports.is_empty() {
+            if repo_records.is_empty() && repo_findings.is_empty() {
                 continue;
             }
             out.push_str(&format!("\n  Repository: {repo}\n"));
@@ -1204,15 +1204,15 @@ pub fn format_audit_output(result: &AuditResult, details: bool) -> String {
                 }
                 out.push_str(&format!("       fix: {fix}\n"));
             }
-            for msg in repo_reports {
+            for finding in repo_findings {
                 n += 1;
-                out.push_str(&format!("    {n}. {msg}\n"));
+                out.push_str(&format!("    {n}. {}\n", finding.text()));
                 out.push_str("       fix: needs you: the tool cannot write this\n");
             }
         }
         out.push_str(&format!(
             "\nFindings: {n}. Low-risk fixes: {low_count}. Fixes with their own question: {own_count}. For you to do: {}.\n",
-            reports.len()
+            findings.len()
         ));
     } else {
         let groups = result.store.groups();
@@ -1236,14 +1236,14 @@ pub fn format_audit_output(result: &AuditResult, details: bool) -> String {
             }
         }
 
-        if !reports.is_empty() {
-            format_for_you_to_do(result.store.findings(), &mut n, &mut out);
+        if !findings.is_empty() {
+            format_for_you_to_do(findings, &mut n, &mut out);
         }
 
-        let total = result.store.records().len() + reports.len();
+        let total = result.store.records().len() + findings.len();
         out.push_str(&format!(
             "\nFindings: {total} in {n} group(s). Low-risk fixes: {low_count}. Fixes with their own question: {own_count}. For you to do: {}.\n",
-            reports.len()
+            findings.len()
         ));
         out.push_str("The reason for each fix and the list per repository: github-harden --details\n");
     }

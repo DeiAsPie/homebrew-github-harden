@@ -1407,3 +1407,130 @@ async fn audit_readback_matches_new_audit() {
     assert_eq!(new_audit, expected_new);
     assert_eq!(new_code, 1);
 }
+
+// The organisation acme, which alice owns. An audit of it gives three
+// findings: the cover of the default security configuration, the rulesets
+// that cannot be read, and two-factor sign-in that is not required.
+fn owned_org_fixtures(mock: MockTransport) -> MockTransport {
+    mock.with_http_json(
+        Method::Get,
+        "user/memberships/orgs?state=active&per_page=100&page=1",
+        200,
+        json!([{ "state": "active", "role": "admin", "organization": { "login": "acme" } }]),
+    )
+    .with_http_json(
+        Method::Get,
+        "user/memberships/orgs/acme",
+        200,
+        json!({ "state": "active", "role": "admin" }),
+    )
+    .with_http_json(
+        Method::Get,
+        "orgs/acme",
+        200,
+        json!({
+            "default_repository_permission": "read",
+            "members_can_fork_private_repositories": false,
+            "members_can_create_public_repositories": false,
+            "two_factor_requirement_enabled": false
+        }),
+    )
+    .with_http_json(
+        Method::Get,
+        "orgs/acme/actions/permissions/workflow",
+        200,
+        json!({
+            "default_workflow_permissions": "read",
+            "can_approve_pull_request_reviews": false
+        }),
+    )
+    .with_http_json(
+        Method::Get,
+        "orgs/acme/code-security/configurations/defaults",
+        200,
+        json!([{ "configuration": { "id": 1 } }]),
+    )
+    .with_http_json(
+        Method::Get,
+        "orgs/acme/rulesets?per_page=100",
+        500,
+        json!({ "message": "Server Error" }),
+    )
+}
+
+#[tokio::test]
+async fn audit_groups_findings_by_repository() {
+    let mock = account_scan_fixtures(
+        alice_mock(),
+        json!([listed_repo("alice/app", false), listed_repo("alice/lib", false)]),
+    )
+    .with_http_json(
+        Method::Get,
+        "repos/alice/lib/branches/main/protection",
+        200,
+        json!({ "lock_branch": { "enabled": true } }),
+    );
+    let mock = owned_repo_scan_fixtures(mock, "alice/app", app_repo(), NO_FILES);
+    let mock = owned_repo_scan_fixtures(
+        mock,
+        "alice/lib",
+        repo_json("alice/lib", false, "User"),
+        NO_FILES,
+    );
+
+    let (code, printed) = run_audit(&mock).await;
+
+    let expected = [
+        ACCOUNT_LINE,
+        "  Account: alice\n",
+        "  Scanned: 0 organisation(s) that you own, 0 as a member, 2 repositories, 0 fork(s).\n",
+        FOR_YOU_TO_DO,
+        "    1. alice/app:\n",
+        "       - Add .github/dependabot.yml (version: 2) with weekly updates for every package ecosystem in the repo plus github-actions via PR.\n",
+        "       - Add SECURITY.md directing vulnerability reports to https://github.com/alice/app/security/advisories/new via PR.\n",
+        "       - Add .github/workflows/dependency-review.yml on pull_request running actions/dependency-review-action pinned to its full commit SHA via PR.\n",
+        "    2. alice/lib:\n",
+        "       - Add .github/dependabot.yml (version: 2) with weekly updates for every package ecosystem in the repo plus github-actions via PR.\n",
+        "       - Add SECURITY.md directing vulnerability reports to https://github.com/alice/lib/security/advisories/new via PR.\n",
+        "       - Add .github/workflows/dependency-review.yml on pull_request running actions/dependency-review-action pinned to its full commit SHA via PR.\n",
+        "       - classic protection locks main: no pull request can merge, and merge settings stay unchanged: https://github.com/alice/lib/settings/branches\n",
+        "       - classic branch protection on main coexists with rulesets: verify rulesets cover its rules, then delete classic protection to avoid rule conflicts: https://github.com/alice/lib/settings/branches\n",
+        "       Verify after merging PRs: github-harden repo alice/app alice/lib --details\n",
+        "\nFindings: 8 in 2 group(s). Low-risk fixes: 0. Fixes with their own question: 0. For you to do: 8.\n",
+        AUDIT_TAIL,
+    ]
+    .concat();
+    assert_eq!(printed, expected);
+    assert_eq!(code, 1);
+}
+
+#[tokio::test]
+async fn audit_keeps_order_of_findings_without_repository() {
+    let mock = account_scan_fixtures(
+        owned_org_fixtures(alice_mock()),
+        json!([listed_repo("alice/app", false)]),
+    );
+    let mock = owned_repo_scan_fixtures(mock, "alice/app", app_repo(), NO_FILES);
+
+    let (code, printed) = run_audit(&mock).await;
+
+    let expected = [
+        ACCOUNT_LINE,
+        "  Account: alice\n",
+        "  Scanned: 1 organisation(s) that you own, 0 as a member, 1 repositories, 0 fork(s).\n",
+        FOR_YOU_TO_DO,
+        "    1. alice/app:\n",
+        "       - Add .github/dependabot.yml (version: 2) with weekly updates for every package ecosystem in the repo plus github-actions via PR.\n",
+        "       - Add SECURITY.md directing vulnerability reports to https://github.com/alice/app/security/advisories/new via PR.\n",
+        "       - Add .github/workflows/dependency-review.yml on pull_request running actions/dependency-review-action pinned to its full commit SHA via PR.\n",
+        "    2. acme: a default security configuration covers only unknown (unknown) repositories: check it at https://github.com/organizations/acme/settings/security_products\n",
+        "    3. acme: cannot read the organisation rulesets: Server Error\n",
+        "    4. acme: two-factor sign-in is not required: GitHub gives no API to set it: https://github.com/organizations/acme/settings/security\n",
+        "       Verify after merging PRs: github-harden repo alice/app --details\n",
+        "\nFindings: 6 in 4 group(s). Low-risk fixes: 0. Fixes with their own question: 0. For you to do: 6.\n",
+        AUDIT_TAIL,
+    ]
+    .concat();
+    assert_eq!(printed, expected);
+    assert_eq!(code, 1);
+}

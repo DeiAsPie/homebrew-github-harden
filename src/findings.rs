@@ -97,6 +97,16 @@ impl Finding {
         Self::new(owner, FindingKind::FreeText(text.into()))
     }
 
+    /// A free-text finding of a repository ("OWNER/REPO").
+    pub fn for_repository(name: &str, text: impl Into<String>) -> Self {
+        Self::free_text(Owner::Repository(name.to_string()), text)
+    }
+
+    /// A free-text finding of an organisation.
+    pub fn for_organisation(name: &str, text: impl Into<String>) -> Self {
+        Self::free_text(Owner::Organisation(name.to_string()), text)
+    }
+
     /// The text of the finding, without its owner.
     pub fn text(&self) -> String {
         let owner = self.owner.name().unwrap_or_default();
