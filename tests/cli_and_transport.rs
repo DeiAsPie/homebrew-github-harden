@@ -332,7 +332,7 @@ async fn test_transport_fetch_raw_repo_file_handles_content_not_found_and_error(
         .expect("fetch raw content")
     {
         RawFileResult::Content(body) => assert_eq!(body, "# hello\n"),
-        other => panic!("expected Content, got {:?}", matches!(other, RawFileResult::NotFound)),
+        _ => panic!("expected Content"),
     }
 
     match fetch_raw_repo_file(&mock, "octocat/hello", "MISSING.md")
