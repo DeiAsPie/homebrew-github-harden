@@ -6,6 +6,7 @@ use crate::checks::{
     find_repo_checks, plan_privacy_guard, GuardDiscoveryContext, GITHUB_ACTIONS_APP_ID,
     GUARD_CHECK_NAMES, GUARD_PATH,
 };
+use crate::findings::{Finding, FindingKind, MergeBlocker, Owner};
 use crate::plan_store::{PlanAction, PlanStore, PlannedAction};
 use crate::transport::{api_error_message, ApiRequest, Method, Transport, TransportError};
 
@@ -36,7 +37,7 @@ pub struct RepoProtectionContext {
 #[derive(Debug, Clone, Default)]
 pub struct RepoProtectionOutcome {
     pub can_continue: bool,
-    pub blocked_by: Option<String>,
+    pub blocked_by: Option<MergeBlocker>,
 }
 
 fn pr_rule_json(approvals: u64, require_codeowner_review: bool) -> Value {
@@ -548,7 +549,7 @@ pub async fn plan_repo_protection(
     let mut classic_json: Option<Value> = None;
     let mut classic_err_msg = String::new();
     let mut has_pr = false;
-    let mut blocked_by: Option<String> = None;
+    let mut blocked_by: Option<MergeBlocker> = None;
 
     if !branch.is_empty() && ctx.has_branch {
         let classic_resp = transport
@@ -562,7 +563,7 @@ pub async fn plan_repo_protection(
                 if classic.pointer("/required_linear_history/enabled").and_then(Value::as_bool)
                     == Some(true)
                 {
-                    blocked_by = Some("classic linear history".to_string());
+                    blocked_by = Some(MergeBlocker::ClassicLinearHistory);
                     store.add_report(
                         owner,
                         &format!(
@@ -571,11 +572,14 @@ pub async fn plan_repo_protection(
                     );
                 }
                 if classic.pointer("/lock_branch/enabled").and_then(Value::as_bool) == Some(true) {
-                    blocked_by = Some("the classic branch lock".to_string());
-                    store.add_report(
-                        owner,
-                        &format!("classic protection locks {branch}: no pull request can merge"),
-                    );
+                    blocked_by = Some(MergeBlocker::ClassicBranchLock);
+                    store.add_finding(Finding::new(
+                        Owner::Repository(owner.to_string()),
+                        FindingKind::ClassicProtectionLock {
+                            branch: branch.clone(),
+                            merge_settings_note: false,
+                        },
+                    ));
                 }
                 if let Some(reviews) = classic.get("required_pull_request_reviews").filter(|v| !v.is_null()) {
                     has_pr = true;
@@ -820,7 +824,7 @@ pub async fn plan_repo_protection(
                 ),
             );
             if assessment.conflict {
-                blocked_by = Some(format!("organisation ruleset \"{name}\""));
+                blocked_by = Some(MergeBlocker::OrganisationRuleset(name.to_string()));
             }
         } else {
             let path = format!("{base_path}/rulesets/{id}");
@@ -1003,7 +1007,13 @@ async fn plan_repo_required_checks(
         return Ok(());
     }
     if guard_status.actions_enabled != Some(true) {
-        store.add_report(repo, "required checks: skipped, Actions is off");
+        store.add_finding(Finding::new(
+            Owner::Repository(repo.to_string()),
+            FindingKind::RequiredChecksSkipped {
+                ci_jobs_only: false,
+                reason: "Actions is off".to_string(),
+            },
+        ));
         return Ok(());
     }
 
@@ -1015,8 +1025,8 @@ async fn plan_repo_required_checks(
         &ctx.workflows,
     )
     .await?;
-    for msg in checks_res.reports {
-        store.add_report(repo, &msg);
+    for kind in checks_res.findings {
+        store.add_finding(Finding::new(Owner::Repository(repo.to_string()), kind));
     }
 
     let found = find_repo_checks_ruleset(rulesets);
@@ -1097,7 +1107,13 @@ async fn plan_repo_required_checks(
 
     if wanted.is_empty() {
         if checks_res.known && checks_res.excluded.is_empty() {
-            store.add_report(repo, "required checks: skipped, no check qualifies");
+            store.add_finding(Finding::new(
+                Owner::Repository(repo.to_string()),
+                FindingKind::RequiredChecksSkipped {
+                    ci_jobs_only: false,
+                    reason: "no check qualifies".to_string(),
+                },
+            ));
         }
         return Ok(());
     }

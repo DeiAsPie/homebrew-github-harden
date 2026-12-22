@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::findings::{Finding, Owner};
+use crate::findings::{Finding, FindingKind, MergeBlocker, Owner};
 use crate::transport::{
     api_error_message, fetch_raw_repo_file, ApiRequest, Method, RawFileResult, Transport,
     TransportError,
@@ -507,15 +507,17 @@ impl PlanStore {
     }
 
     /// Record a repository merge-settings `PATCH`, or a report if a blocker prevents it.
-    pub fn plan_merge(&mut self, repo: &str, diff: Option<&str>, blocker: Option<&str>) {
+    pub fn plan_merge(&mut self, repo: &str, diff: Option<&str>, blocker: Option<&MergeBlocker>) {
         let Some(diff) = diff.filter(|d| !d.is_empty()) else {
             return;
         };
-        if let Some(blocker) = blocker.filter(|b| !b.is_empty()) {
-            self.add_report(
-                repo,
-                &format!("merge settings are not changed, because of {blocker}"),
-            );
+        if let Some(blocker) = blocker {
+            self.add_finding(Finding::new(
+                Owner::Repository(repo.to_string()),
+                FindingKind::MergeSettingsHeld {
+                    blocker: blocker.clone(),
+                },
+            ));
             return;
         }
         self.add_action(PlannedAction {

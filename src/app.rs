@@ -11,7 +11,7 @@ use crate::account::{
 };
 use crate::auth::{resolve_account_token, AuthError};
 use crate::cli::{CommandMode, USAGE_TEXT};
-use crate::findings::Finding;
+use crate::findings::{prune, Finding, FindingKind, Owner};
 use crate::inspector::{
     format_audit_output, plan_workflow_token_action, AuditResult, InspectorConfig, RepoInspector,
 };
@@ -548,43 +548,20 @@ pub async fn inspect_fork(
     }
 
     if dependabot_count > 0 {
-        store.add_report(
-            full_name,
-            &format!(
-                "open Dependabot pull requests: {dependabot_count} (they stay open): https://github.com/{full_name}/pulls"
-            ),
-        );
+        store.add_finding(Finding::new(
+            Owner::Repository(full_name.to_string()),
+            FindingKind::OpenDependabotPullRequests {
+                count: dependabot_count,
+            },
+        ));
     }
 
     Ok(())
 }
 
-/// Drop non-finding reports and fold classic-lock merge-setting holds into the lock report.
+/// Keep only the findings that the audit summary shows.
 pub fn audit_prune(store: &mut PlanStore) {
-    let mut kept = Vec::new();
-    for finding in store.findings() {
-        let msg = finding.text();
-        if msg.starts_with("git hash algorithm is ")
-            || msg.starts_with("required checks: skipped")
-            || msg.starts_with("required checks: not required: ")
-            || msg.starts_with("open Dependabot pull requests: ")
-            || msg == "merge settings are not changed, because of the classic branch lock"
-        {
-            continue;
-        }
-        if msg.starts_with("classic protection locks ") {
-            let repo = finding.owner.name().unwrap_or_default();
-            kept.push(Finding::free_text(
-                finding.owner.clone(),
-                format!(
-                    "{msg}, and merge settings stay unchanged: https://github.com/{repo}/settings/branches"
-                ),
-            ));
-        } else {
-            kept.push(finding.clone());
-        }
-    }
-    store.set_findings(kept);
+    store.set_findings(prune(store.findings().to_vec()));
 }
 
 async fn confirm_account(

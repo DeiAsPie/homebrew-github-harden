@@ -31,9 +31,50 @@ impl Owner {
     }
 }
 
+/// What stops a change of the merge settings of a repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeBlocker {
+    ClassicLinearHistory,
+    ClassicBranchLock,
+    OrganisationRuleset(String),
+}
+
+impl MergeBlocker {
+    fn text(&self) -> String {
+        match self {
+            MergeBlocker::ClassicLinearHistory => "classic linear history".to_string(),
+            MergeBlocker::ClassicBranchLock => "the classic branch lock".to_string(),
+            MergeBlocker::OrganisationRuleset(name) => format!("organisation ruleset \"{name}\""),
+        }
+    }
+}
+
 /// What a finding says. A rule reads a kind, never the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FindingKind {
+    GitHashAlgorithm {
+        algorithm: String,
+    },
+    /// `ci_jobs_only`: the privacy guard checks are required, the CI jobs are not.
+    RequiredChecksSkipped {
+        ci_jobs_only: bool,
+        reason: String,
+    },
+    RequiredChecksNotRequired {
+        excluded: String,
+    },
+    OpenDependabotPullRequests {
+        count: usize,
+    },
+    MergeSettingsHeld {
+        blocker: MergeBlocker,
+    },
+    /// `merge_settings_note`: the text also says that the merge settings stay
+    /// unchanged, and gives the settings link.
+    ClassicProtectionLock {
+        branch: String,
+        merge_settings_note: bool,
+    },
     MissingDependabotConfig,
     MissingSecurityPolicy,
     MissingDependencyReview,
@@ -58,7 +99,32 @@ impl Finding {
 
     /// The text of the finding, without its owner.
     pub fn text(&self) -> String {
+        let owner = self.owner.name().unwrap_or_default();
         match &self.kind {
+            FindingKind::GitHashAlgorithm { algorithm } => format!(
+                "git hash algorithm is {algorithm}, not sha256: GitHub cannot convert it; make a new repository with hash_algorithm=sha256 to move"
+            ),
+            FindingKind::RequiredChecksSkipped { ci_jobs_only, reason } => {
+                let scope = if *ci_jobs_only { " for the CI jobs" } else { "" };
+                format!("required checks: skipped{scope}, {reason}")
+            }
+            FindingKind::RequiredChecksNotRequired { excluded } => {
+                format!("required checks: not required: {excluded}")
+            }
+            FindingKind::OpenDependabotPullRequests { count } => format!(
+                "open Dependabot pull requests: {count} (they stay open): https://github.com/{owner}/pulls"
+            ),
+            FindingKind::MergeSettingsHeld { blocker } => {
+                format!("merge settings are not changed, because of {}", blocker.text())
+            }
+            FindingKind::ClassicProtectionLock { branch, merge_settings_note } => {
+                let note = if *merge_settings_note {
+                    format!(", and merge settings stay unchanged: https://github.com/{owner}/settings/branches")
+                } else {
+                    String::new()
+                };
+                format!("classic protection locks {branch}: no pull request can merge{note}")
+            }
             FindingKind::MissingDependabotConfig => "no .github/dependabot.yml (Dependabot version updates): add one with an entry for each package ecosystem and for github-actions".to_string(),
             FindingKind::MissingSecurityPolicy => "no SECURITY.md (security policy): add one".to_string(),
             FindingKind::MissingDependencyReview => "no .github/workflows/dependency-review.yml (dependency review): add one".to_string(),
@@ -84,7 +150,44 @@ impl Finding {
                 self.owner.name().unwrap_or_default()
             ),
             FindingKind::MissingDependencyReview => "Add .github/workflows/dependency-review.yml on pull_request running actions/dependency-review-action pinned to its full commit SHA via PR.".to_string(),
-            FindingKind::FreeText(text) => text.clone(),
+            FindingKind::GitHashAlgorithm { .. }
+            | FindingKind::RequiredChecksSkipped { .. }
+            | FindingKind::RequiredChecksNotRequired { .. }
+            | FindingKind::OpenDependabotPullRequests { .. }
+            | FindingKind::MergeSettingsHeld { .. }
+            | FindingKind::ClassicProtectionLock { .. }
+            | FindingKind::FreeText(_) => self.text(),
         }
     }
+}
+
+/// The findings that the audit summary shows. The informational kinds are
+/// dropped, and the classic-protection lock gets its note on merge settings.
+pub fn prune(findings: Vec<Finding>) -> Vec<Finding> {
+    findings
+        .into_iter()
+        .filter_map(|mut finding| {
+            let keep = match &mut finding.kind {
+                FindingKind::GitHashAlgorithm { .. }
+                | FindingKind::RequiredChecksSkipped { .. }
+                | FindingKind::RequiredChecksNotRequired { .. }
+                | FindingKind::OpenDependabotPullRequests { .. } => false,
+                FindingKind::MergeSettingsHeld { blocker } => {
+                    *blocker != MergeBlocker::ClassicBranchLock
+                }
+                FindingKind::ClassicProtectionLock {
+                    merge_settings_note,
+                    ..
+                } => {
+                    *merge_settings_note = true;
+                    true
+                }
+                FindingKind::MissingDependabotConfig
+                | FindingKind::MissingSecurityPolicy
+                | FindingKind::MissingDependencyReview
+                | FindingKind::FreeText(_) => true,
+            };
+            keep.then_some(finding)
+        })
+        .collect()
 }

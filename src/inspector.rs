@@ -402,9 +402,9 @@ async fn inspect_single_repo(
         if let Ok(val) = hash_resp.json::<Value>() {
             if let Some(alg) = val.get("hash_algorithm").and_then(Value::as_str) {
                 if alg != "sha256" {
-                    outcome.add_report(format!(
-                        "git hash algorithm is {alg}, not sha256: GitHub cannot convert it; make a new repository with hash_algorithm=sha256 to move"
-                    ));
+                    outcome.add_finding(FindingKind::GitHashAlgorithm {
+                        algorithm: alg.to_string(),
+                    });
                 }
             }
         }
@@ -492,7 +492,7 @@ async fn inspect_single_repo(
     outcome.store.plan_merge(
         full_name,
         merge_diff.as_deref(),
-        protection_outcome.blocked_by.as_deref(),
+        protection_outcome.blocked_by.as_ref(),
     );
 
     Ok(outcome)

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
+use crate::findings::FindingKind;
 use crate::plan_store::{PlanAction, PlanStore, PlannedAction};
 use crate::transport::{
     api_error_message, fetch_raw_repo_file, ApiRequest, Method, RawFileResult, Transport,
@@ -68,7 +69,7 @@ pub(crate) struct FoundChecks {
     pub number: Option<u64>,
     pub require: Vec<RequiredCheck>,
     pub excluded: String,
-    pub reports: Vec<String>,
+    pub findings: Vec<FindingKind>,
 }
 
 fn guard_job_names(workflow_text: &str) -> Vec<String> {
@@ -327,12 +328,16 @@ pub(crate) async fn find_repo_checks(
     guard_ready: bool,
     workflows: &BTreeMap<String, String>,
 ) -> Result<FoundChecks, TransportError> {
-    let unknown = |msg: String| FoundChecks {
+    let unknown = |kind: FindingKind| FoundChecks {
         known: false,
         number: None,
         require: Vec::new(),
         excluded: String::new(),
-        reports: vec![msg],
+        findings: vec![kind],
+    };
+    let skipped = |reason: String| FindingKind::RequiredChecksSkipped {
+        ci_jobs_only: guard_ready,
+        reason,
     };
 
     let pulls_resp = transport
@@ -343,9 +348,9 @@ pub(crate) async fn find_repo_checks(
         .await?;
     if !pulls_resp.is_success() {
         let msg = api_error_message(pulls_resp.status, &pulls_resp.body);
-        return Ok(unknown(format!(
+        return Ok(unknown(FindingKind::FreeText(format!(
             "required checks: cannot read the pull requests: {msg}"
-        )));
+        ))));
     }
 
     let pulls: Vec<Value> = pulls_resp.json().unwrap_or_default();
@@ -362,16 +367,10 @@ pub(crate) async fn find_repo_checks(
             ma.cmp(mb)
         });
 
-    let skipped_prefix = if guard_ready {
-        "required checks: skipped for the CI jobs"
-    } else {
-        "required checks: skipped"
-    };
-
     let Some(last_pr) = last_merged else {
-        return Ok(unknown(format!(
-            "{skipped_prefix}, no merged pull request to take check names from"
-        )));
+        return Ok(unknown(skipped(format!(
+            "no merged pull request to take check names from"
+        ))));
     };
 
     let number = last_pr.get("number").and_then(Value::as_u64).unwrap_or(0);
@@ -388,9 +387,9 @@ pub(crate) async fn find_repo_checks(
         ))
         .await?;
     if !runs_resp.is_success() {
-        return Ok(unknown(format!(
+        return Ok(unknown(FindingKind::FreeText(format!(
             "required checks: cannot read the checks of pull request #{number}"
-        )));
+        ))));
     }
 
     let guard_set: BTreeSet<&str> = GUARD_CHECK_NAMES.iter().copied().collect();
@@ -420,9 +419,9 @@ pub(crate) async fn find_repo_checks(
         .collect();
 
     if checks.is_empty() {
-        return Ok(unknown(format!(
-            "{skipped_prefix}, no successful GitHub Actions check on pull request #{number}"
-        )));
+        return Ok(unknown(skipped(format!(
+            "no successful GitHub Actions check on pull request #{number}"
+        ))));
     }
 
     let wf_runs_resp = transport
@@ -432,9 +431,9 @@ pub(crate) async fn find_repo_checks(
         ))
         .await?;
     if !wf_runs_resp.is_success() {
-        return Ok(unknown(format!(
+        return Ok(unknown(FindingKind::FreeText(format!(
             "required checks: cannot read the workflow runs of pull request #{number}"
-        )));
+        ))));
     }
 
     let runs: Vec<WorkflowRunInfo> = wf_runs_resp
@@ -474,9 +473,9 @@ pub(crate) async fn find_repo_checks(
             ))
             .await?;
         if !wf_state_resp.is_success() {
-            return Ok(unknown(format!(
+            return Ok(unknown(FindingKind::FreeText(format!(
                 "required checks: cannot read or parse {path}"
-            )));
+            ))));
         }
         let state = wf_state_resp
             .json::<Value>()
@@ -490,17 +489,17 @@ pub(crate) async fn find_repo_checks(
             match fetch_raw_repo_file(transport, repo, &path).await? {
                 RawFileResult::Content(c) => c,
                 _ => {
-                    return Ok(unknown(format!(
+                    return Ok(unknown(FindingKind::FreeText(format!(
                         "required checks: cannot read or parse {path}"
-                    )));
+                    ))));
                 }
             }
         };
 
         let Ok(doc) = parse_workflow_yaml(&yaml_text) else {
-            return Ok(unknown(format!(
+            return Ok(unknown(FindingKind::FreeText(format!(
                 "required checks: cannot read or parse {path}"
-            )));
+            ))));
         };
         parsed_flows.insert(path, ParsedWorkflow { state, doc });
     }
@@ -556,10 +555,12 @@ pub(crate) async fn find_repo_checks(
     }
 
     let excluded = excluded_parts.join("; ");
-    let reports = if excluded.is_empty() {
+    let findings = if excluded.is_empty() {
         Vec::new()
     } else {
-        vec![format!("required checks: not required: {excluded}")]
+        vec![FindingKind::RequiredChecksNotRequired {
+            excluded: excluded.clone(),
+        }]
     };
 
     Ok(FoundChecks {
@@ -567,7 +568,7 @@ pub(crate) async fn find_repo_checks(
         number: Some(number),
         require,
         excluded,
-        reports,
+        findings,
     })
 }
 
