@@ -5,23 +5,23 @@ class GithubHarden < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/DeiAsPie/homebrew-github-harden/releases/download/v0.3.1/github-harden-v0.3.1-aarch64-apple-darwin.tar.gz"
-      sha256 "566dba99f34a0cae9374a0dd5afbca7eb3336e8c0e4f6fd16fea13be52f224fb"
+      url "https://github.com/DeiAsPie/homebrew-github-harden/releases/download/v0.3.5/github-harden-v0.3.5-aarch64-apple-darwin.tar.gz"
+      sha256 "a99b8fcf79ee9b3f45e0d4a3379a1f9d4b5f26a5b3edad047e561b33f54354f2"
     end
     on_intel do
-      url "https://github.com/DeiAsPie/homebrew-github-harden/releases/download/v0.3.1/github-harden-v0.3.1-x86_64-apple-darwin.tar.gz"
-      sha256 "12241b476234f9d7829064cb15a0036db3b033f0103131c5f26d61ef34c353c6"
+      url "https://github.com/DeiAsPie/homebrew-github-harden/releases/download/v0.3.5/github-harden-v0.3.5-x86_64-apple-darwin.tar.gz"
+      sha256 "c49084c1d18a9a10c7bceb345859dd5d0ab01f410e5bfe1ffb9649fe0bdf81f8"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/DeiAsPie/homebrew-github-harden/releases/download/v0.3.1/github-harden-v0.3.1-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "4da89f82f7578ee99201c713f75da651fd8bf03023a145a3058def085d7b7b00"
+      url "https://github.com/DeiAsPie/homebrew-github-harden/releases/download/v0.3.5/github-harden-v0.3.5-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "4cb05873ae73663e9670b0463a2ffe9860d53554da0b67a41aa6e630529add51"
     end
     on_intel do
-      url "https://github.com/DeiAsPie/homebrew-github-harden/releases/download/v0.3.1/github-harden-v0.3.1-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "43c1cbf2ad3319fcf56808805a50db391f2e788ec00d0d1f03cdb4b96e046bc1"
+      url "https://github.com/DeiAsPie/homebrew-github-harden/releases/download/v0.3.5/github-harden-v0.3.5-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "ff173eef35d4ebe5d736166d26fefebfb44a06c44046f23663722ab8a04e9c31"
     end
   end
 
