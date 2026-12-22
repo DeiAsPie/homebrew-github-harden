@@ -11,13 +11,12 @@ use crate::account::{
 };
 use crate::auth::{resolve_account_token, AuthError};
 use crate::cli::{CommandMode, USAGE_TEXT};
-use crate::fetcher::api_error_message;
 use crate::inspector::{
     format_audit_output, plan_workflow_token_action, AuditResult, InspectorConfig, RepoInspector,
 };
 use crate::plan_store::{ApplyMode, PlanAction, PlanStore, PlannedAction};
 use crate::rulesets::plan_org_rulesets;
-use crate::transport::{ApiRequest, Method, Transport, TransportError};
+use crate::transport::{api_error_message, ApiRequest, Method, Transport, TransportError};
 
 #[derive(Debug, Error)]
 pub enum AppError {
