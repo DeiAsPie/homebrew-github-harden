@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 // Fixtures shared by the test files. Each test binary uses a part of them.
 
+use github_harden::plan_store::PlanStore;
 use github_harden::rulesets::{CHECKS_RULESET, PR_RULESET, STANDARD_RULESETS};
 use github_harden::transport::{Method, MockTransport};
 use serde_json::json;
@@ -305,4 +306,9 @@ pub fn ok_rest_fixtures_with_rulesets(
             );
     }
     m
+}
+
+// Each finding of the store as one line: the owner name, then the text.
+pub fn finding_sentences(store: &PlanStore) -> Vec<String> {
+    store.findings().iter().map(|f| f.sentence()).collect()
 }

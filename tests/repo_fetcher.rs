@@ -103,13 +103,11 @@ async fn test_graphql_batch_fetches_repo_files_and_workflows_in_one_call() {
 
     assert!(result.store.records().is_empty(), "unexpected records: {:?}", result.store.records());
     assert!(
-        result
-            .store
-            .reports()
+        finding_sentences(&result.store)
             .iter()
             .all(|r| r.contains("no merged pull request")),
         "unexpected reports: {:?}",
-        result.store.reports()
+        finding_sentences(&result.store)
     );
 
     let reqs = mock.recorded_requests();
@@ -179,13 +177,11 @@ async fn test_graphql_batch_skips_empty_repo_default_branch_null() {
 
     assert!(result.store.records().is_empty());
     assert!(
-        result
-            .store
-            .reports()
+        finding_sentences(&result.store)
             .iter()
             .all(|r| !r.contains("dependabot") && !r.contains("SECURITY") && !r.contains("CODEOWNERS")),
         "empty repo should not report missing files: {:?}",
-        result.store.reports()
+        finding_sentences(&result.store)
     );
 
     let contents_calls: Vec<_> = mock
@@ -247,13 +243,11 @@ async fn test_rest_fallback_marks_empty_repo_when_branch_returns_404() {
         .expect("inspect empty repo via REST fallback");
 
     assert!(
-        result
-            .store
-            .reports()
+        finding_sentences(&result.store)
             .iter()
             .all(|r| !r.contains("dependabot") && !r.contains("SECURITY") && !r.contains("CODEOWNERS")),
         "empty repo REST fallback should not report missing files: {:?}",
-        result.store.reports()
+        finding_sentences(&result.store)
     );
 }
 
@@ -342,7 +336,7 @@ async fn test_graphql_batch_falls_back_to_rest_on_truncated_or_empty_blob() {
         .await
         .expect("inspect repo with truncated/empty blobs");
 
-    let reports = result.store.reports();
+    let reports = finding_sentences(&result.store);
     assert!(
         reports.iter().any(|r| r.contains("workflow deploy.yml deploys without an environment key")),
         "expected deploy.yml missing-environment report from raw REST fallback, got: {reports:?}"
@@ -452,7 +446,7 @@ async fn test_graphql_batch_falls_back_to_rest_on_error_and_reports_non_404() {
         .await
         .expect("inspect repo with GraphQL error");
 
-    let reports = result.store.reports();
+    let reports = finding_sentences(&result.store);
     assert!(
         reports.iter().any(|r| r == "acme/gql-err: cannot read .github/dependabot.yml (Dependabot version updates): Internal Server Error"),
         "expected non-404 dependabot error to be surfaced, got: {reports:?}"
@@ -1132,7 +1126,7 @@ async fn test_collect_via_rest_reports_non_404_branch_error() {
         .await
         .expect("inspect repo with branch 500");
 
-    let reports = result.store.reports();
+    let reports = finding_sentences(&result.store);
     assert!(
         reports
             .iter()

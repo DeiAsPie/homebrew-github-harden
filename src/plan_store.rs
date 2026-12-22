@@ -496,10 +496,6 @@ impl PlanStore {
         self.findings.push(finding);
     }
 
-    pub fn add_report(&mut self, repo: &str, message: &str) {
-        self.add_finding(Finding::free_text(Owner::from_name(repo), message));
-    }
-
     pub fn merge(&mut self, other: PlanStore) {
         self.records.extend(other.records);
         self.actions.extend(other.actions);
@@ -544,19 +540,6 @@ impl PlanStore {
         self.findings = findings;
     }
 
-    pub fn reports(&self) -> Vec<String> {
-        self.findings.iter().map(Finding::sentence).collect()
-    }
-
-    pub fn set_reports(&mut self, reports: Vec<String>) {
-        self.findings = reports
-            .into_iter()
-            .map(|report| match report.split_once(": ") {
-                Some((owner, text)) => Finding::free_text(Owner::from_name(owner), text),
-                None => Finding::free_text(Owner::Run, report),
-            })
-            .collect();
-    }
 
     /// Returns `(low_count, own_count)`.
     pub fn counts(&self) -> (usize, usize) {

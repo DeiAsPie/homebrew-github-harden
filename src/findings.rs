@@ -12,16 +12,6 @@ pub enum Owner {
 }
 
 impl Owner {
-    /// For a caller that has only a name and not the owner type. An "OWNER/REPO"
-    /// name is a repository; each other name is an organisation.
-    pub(crate) fn from_name(name: &str) -> Self {
-        if name.contains('/') {
-            Owner::Repository(name.to_string())
-        } else {
-            Owner::Organisation(name.to_string())
-        }
-    }
-
     /// The name that the output shows before the text of a finding.
     pub fn name(&self) -> Option<&str> {
         match self {

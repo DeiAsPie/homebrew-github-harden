@@ -8,7 +8,7 @@ use github_harden::transport::{ApiResponse, CommandOutput, Method, MockTransport
 use serde_json::json;
 
 mod common;
-use common::{ok_rest_fixtures, repo_json};
+use common::{finding_sentences, ok_rest_fixtures, repo_json};
 
 fn ok_cmd(stdout: &str) -> CommandOutput {
     CommandOutput {
@@ -89,8 +89,7 @@ async fn test_org_and_fork_inspection_and_audit_fix_flow() {
         .records()
         .iter()
         .any(|r| r.path == "orgs/acme/code-security/configurations/42/defaults"));
-    assert!(org_store
-        .reports()
+    assert!(finding_sentences(&org_store)
         .iter()
         .any(|r| r.contains("two-factor sign-in is not required")
             && r.contains("https://github.com/organizations/acme/settings/security")));
@@ -159,8 +158,7 @@ async fn test_org_and_fork_inspection_and_audit_fix_flow() {
         .expect("actions off record");
     assert_eq!(act_rec.own, 1);
     assert!(act_rec.text.contains("pull_request runs since 2026-01-01: 3"));
-    assert!(fork_store
-        .reports()
+    assert!(finding_sentences(&fork_store)
         .iter()
         .any(|r| r.contains("open Dependabot pull requests: 1")));
 
