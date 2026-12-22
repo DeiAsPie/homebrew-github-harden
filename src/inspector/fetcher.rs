@@ -42,7 +42,12 @@ const REPO_BATCH_QUERY: &str = r#"query($owner: String!, $name: String!) {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RepoBatch {
-    default_branch_ref: Option<Value>,
+    // Not read. Parsed so that a reply with a wrong shape fails, as before.
+    #[allow(dead_code)]
+    is_private: Option<bool>,
+    #[allow(dead_code)]
+    allow_forking: Option<bool>,
+    default_branch_ref: Option<DefaultBranchRef>,
     dependabot_yml: Option<Value>,
     dependabot_yaml: Option<Value>,
     security_root: Option<Value>,
@@ -56,8 +61,17 @@ struct RepoBatch {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+struct DefaultBranchRef {
+    // Not read. A branch reference without a name must fail to parse.
+    #[allow(dead_code)]
+    name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BlobObject {
+    #[allow(dead_code)]
+    oid: Option<String>,
     #[serde(default)]
     byte_size: u64,
     #[serde(default)]
