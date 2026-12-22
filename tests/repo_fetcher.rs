@@ -494,6 +494,63 @@ async fn test_graphql_batch_skips_empty_repo_default_branch_null() {
 }
 
 #[tokio::test]
+async fn test_rest_fallback_marks_empty_repo_when_branch_returns_404() {
+    let full_name = "acme/empty-rest-repo";
+    let mut mock = MockTransport::new()
+        .expect("mock transport")
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}"),
+            200,
+            repo_json(full_name, false, "Organization"),
+        )
+        .with_graphql_json(502, json!({ "message": "upstream error" }));
+    mock = ok_rest_fixtures(mock, full_name, false)
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/actions/workflows/privacy-guard.yml"),
+            200,
+            json!({ "state": "active" }),
+        )
+        .with_http_json(
+            Method::Get,
+            format!("repos/{full_name}/branches/main"),
+            404,
+            json!({ "message": "Branch not found" }),
+        );
+    for path in [
+        format!("repos/{full_name}/contents/.github/workflows"),
+        format!("repos/{full_name}/contents/.github/dependabot.yml"),
+        format!("repos/{full_name}/contents/.github/dependabot.yaml"),
+        format!("repos/{full_name}/contents/SECURITY.md"),
+        format!("repos/{full_name}/contents/.github/SECURITY.md"),
+        format!("repos/{full_name}/contents/docs/SECURITY.md"),
+        format!("repos/{full_name}/contents/.github/workflows/dependency-review.yml"),
+        format!("repos/{full_name}/contents/.github/CODEOWNERS"),
+        format!("repos/{full_name}/contents/CODEOWNERS"),
+        format!("repos/{full_name}/contents/docs/CODEOWNERS"),
+    ] {
+        mock = mock.with_http_json(Method::Get, path, 404, json!({ "message": "Not Found" }));
+    }
+
+    let inspector = RepoInspector::new(InspectorConfig::default());
+    let result = inspector
+        .inspect_repos(&mock, &[full_name.to_string()])
+        .await
+        .expect("inspect empty repo via REST fallback");
+
+    assert!(
+        result
+            .store
+            .reports()
+            .iter()
+            .all(|r| !r.contains("dependabot") && !r.contains("SECURITY") && !r.contains("CODEOWNERS")),
+        "empty repo REST fallback should not report missing files: {:?}",
+        result.store.reports()
+    );
+}
+
+#[tokio::test]
 async fn test_graphql_batch_falls_back_to_rest_on_truncated_or_empty_blob() {
     let full_name = "acme/large-blobs";
     let mock = MockTransport::new()
