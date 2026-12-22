@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::findings::{Finding, Owner};
 use crate::transport::{
     api_error_message, fetch_raw_repo_file, ApiRequest, Method, RawFileResult, Transport,
     TransportError,
@@ -472,7 +473,7 @@ pub struct ApplyReport {
 pub struct PlanStore {
     records: Vec<PlanRecord>,
     actions: Vec<PlanAction>,
-    reports: Vec<String>,
+    findings: Vec<Finding>,
 }
 
 impl PlanStore {
@@ -491,14 +492,18 @@ impl PlanStore {
         self.actions.push(planned.action);
     }
 
+    pub fn add_finding(&mut self, finding: Finding) {
+        self.findings.push(finding);
+    }
+
     pub fn add_report(&mut self, repo: &str, message: &str) {
-        self.reports.push(format!("{repo}: {message}"));
+        self.add_finding(Finding::free_text(Owner::from_name(repo), message));
     }
 
     pub fn merge(&mut self, other: PlanStore) {
         self.records.extend(other.records);
         self.actions.extend(other.actions);
-        self.reports.extend(other.reports);
+        self.findings.extend(other.findings);
     }
 
     /// Record a repository merge-settings `PATCH`, or a report if a blocker prevents it.
@@ -529,12 +534,26 @@ impl PlanStore {
         &self.records
     }
 
-    pub fn reports(&self) -> &[String] {
-        &self.reports
+    pub fn findings(&self) -> &[Finding] {
+        &self.findings
+    }
+
+    pub fn set_findings(&mut self, findings: Vec<Finding>) {
+        self.findings = findings;
+    }
+
+    pub fn reports(&self) -> Vec<String> {
+        self.findings.iter().map(Finding::sentence).collect()
     }
 
     pub fn set_reports(&mut self, reports: Vec<String>) {
-        self.reports = reports;
+        self.findings = reports
+            .into_iter()
+            .map(|report| match report.split_once(": ") {
+                Some((owner, text)) => Finding::free_text(Owner::from_name(owner), text),
+                None => Finding::free_text(Owner::Run, report),
+            })
+            .collect();
     }
 
     /// Returns `(low_count, own_count)`.

@@ -11,6 +11,7 @@ use crate::account::{
 };
 use crate::auth::{resolve_account_token, AuthError};
 use crate::cli::{CommandMode, USAGE_TEXT};
+use crate::findings::Finding;
 use crate::inspector::{
     format_audit_output, plan_workflow_token_action, AuditResult, InspectorConfig, RepoInspector,
 };
@@ -561,8 +562,8 @@ pub async fn inspect_fork(
 /// Drop non-finding reports and fold classic-lock merge-setting holds into the lock report.
 pub fn audit_prune(store: &mut PlanStore) {
     let mut kept = Vec::new();
-    for r in store.reports() {
-        let msg = r.split_once(": ").map(|(_, m)| m).unwrap_or(r.as_str());
+    for finding in store.findings() {
+        let msg = finding.text();
         if msg.starts_with("git hash algorithm is ")
             || msg.starts_with("required checks: skipped")
             || msg.starts_with("required checks: not required: ")
@@ -572,15 +573,18 @@ pub fn audit_prune(store: &mut PlanStore) {
             continue;
         }
         if msg.starts_with("classic protection locks ") {
-            let repo = r.split_once(": ").map(|(repo, _)| repo).unwrap_or("");
-            kept.push(format!(
-                "{r}, and merge settings stay unchanged: https://github.com/{repo}/settings/branches"
+            let repo = finding.owner.name().unwrap_or_default();
+            kept.push(Finding::free_text(
+                finding.owner.clone(),
+                format!(
+                    "{msg}, and merge settings stay unchanged: https://github.com/{repo}/settings/branches"
+                ),
             ));
         } else {
-            kept.push(r.clone());
+            kept.push(finding.clone());
         }
     }
-    store.set_reports(kept);
+    store.set_findings(kept);
 }
 
 async fn confirm_account(

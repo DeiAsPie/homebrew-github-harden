@@ -10,6 +10,7 @@ use tokio::sync::Semaphore;
 mod fetcher;
 
 use self::fetcher::{fetch_repo_files, FetchedRepoFiles};
+use crate::findings::{Finding, FindingKind, Owner};
 use crate::plan_store::{MergeSettings, PlanAction, PlanStore, PlannedAction};
 use crate::rulesets::{plan_repo_protection, RepoProtectionContext};
 use crate::transport::{
@@ -112,6 +113,11 @@ impl RepoOutcome {
 
     fn add_report(&mut self, msg: impl Into<String>) {
         self.store.add_report(&self.repo, &msg.into());
+    }
+
+    fn add_finding(&mut self, kind: FindingKind) {
+        self.store
+            .add_finding(Finding::new(Owner::Repository(self.repo.clone()), kind));
     }
 }
 
@@ -1106,16 +1112,14 @@ fn apply_file_reports(
         return;
     }
     if files.has_dependabot == Some(false) {
-        outcome.add_report(
-            "no .github/dependabot.yml (Dependabot version updates): add one with an entry for each package ecosystem and for github-actions",
-        );
+        outcome.add_finding(FindingKind::MissingDependabotConfig);
     }
     if !is_private {
         if files.has_security_md == Some(false) {
-            outcome.add_report("no SECURITY.md (security policy): add one");
+            outcome.add_finding(FindingKind::MissingSecurityPolicy);
         }
         if files.has_dep_review == Some(false) {
-            outcome.add_report("no .github/workflows/dependency-review.yml (dependency review): add one");
+            outcome.add_finding(FindingKind::MissingDependencyReview);
         }
     }
     if is_org_owner {
@@ -1233,7 +1237,7 @@ pub fn format_audit_output(result: &AuditResult, details: bool) -> String {
         }
 
         if !reports.is_empty() {
-            format_for_you_to_do(reports, &mut n, &mut out);
+            format_for_you_to_do(result.store.findings(), &mut n, &mut out);
         }
 
         let total = result.store.records().len() + reports.len();
@@ -1252,20 +1256,17 @@ pub fn format_audit_output(result: &AuditResult, details: bool) -> String {
 }
 
 
-fn format_for_you_to_do(reports: &[String], n: &mut usize, out: &mut String) {
+fn format_for_you_to_do(findings: &[Finding], n: &mut usize, out: &mut String) {
     let mut by_repo: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut other: Vec<String> = Vec::new();
-    for item in reports {
-        if let Some((repo, rest)) = item.split_once(": ") {
-            if repo.contains('/') {
-                by_repo
-                    .entry(repo.to_string())
-                    .or_default()
-                    .push(agent_action_hint(repo, rest));
-                continue;
-            }
+    for finding in findings {
+        match &finding.owner {
+            Owner::Repository(repo) => by_repo
+                .entry(repo.clone())
+                .or_default()
+                .push(finding.agent_hint()),
+            _ => other.push(finding.sentence()),
         }
-        other.push(item.clone());
     }
 
     out.push_str("\n  For you to do (copy-paste into an agent to fix via PR, or do by hand):\n");
@@ -1287,20 +1288,6 @@ fn format_for_you_to_do(reports: &[String], n: &mut usize, out: &mut String) {
             "       Verify after merging PRs: github-harden repo {} --details\n",
             repo_list.join(" ")
         ));
-    }
-}
-
-fn agent_action_hint(repo: &str, msg: &str) -> String {
-    if msg.starts_with("no .github/dependabot.yml") {
-        "Add .github/dependabot.yml (version: 2) with weekly updates for every package ecosystem in the repo plus github-actions via PR.".to_string()
-    } else if msg.starts_with("no SECURITY.md") {
-        format!(
-            "Add SECURITY.md directing vulnerability reports to https://github.com/{repo}/security/advisories/new via PR."
-        )
-    } else if msg.starts_with("no .github/workflows/dependency-review.yml") {
-        "Add .github/workflows/dependency-review.yml on pull_request running actions/dependency-review-action pinned to its full commit SHA via PR.".to_string()
-    } else {
-        msg.to_string()
     }
 }
 

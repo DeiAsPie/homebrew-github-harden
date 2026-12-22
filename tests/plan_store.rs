@@ -1,3 +1,5 @@
+use github_harden::findings::{Finding, Owner};
+use github_harden::inspector::{format_audit_output, AuditResult};
 use github_harden::plan_store::{
     ApplyMode, MergeSettings, PlanAction, PlanStore, PlannedAction, GUARD_BRANCH, GUARD_PATH,
     GUARD_WORKFLOW,
@@ -469,5 +471,46 @@ async fn test_plan_action_remaining_variants_prompts_and_execution() {
             "Change the production environment of octocat/repo-a?".to_string(),
             "Remove the guard checks from the required checks of octocat/repo-a?".to_string(),
         ]
+    );
+}
+
+#[test]
+fn free_text_finding_prints_owner_and_text() {
+    let mut store = PlanStore::new();
+    store.add_finding(Finding::free_text(
+        Owner::Repository("acme/app".to_string()),
+        "the wiki is open to all users",
+    ));
+    store.add_finding(Finding::free_text(
+        Owner::Organisation("acme".to_string()),
+        "cannot read the two-factor requirement",
+    ));
+    let result = AuditResult {
+        store,
+        scanned_repos: vec!["acme".to_string(), "acme/app".to_string()],
+    };
+
+    let summary = format_audit_output(&result, false);
+    assert!(
+        summary.contains(concat!(
+            "    1. acme/app:\n",
+            "       - the wiki is open to all users\n",
+            "    2. acme: cannot read the two-factor requirement\n",
+            "       Verify after merging PRs: github-harden repo acme/app --details\n",
+        )),
+        "{summary}"
+    );
+
+    let details = format_audit_output(&result, true);
+    assert!(
+        details.contains(concat!(
+            "\n  Repository: acme\n",
+            "    1. cannot read the two-factor requirement\n",
+            "       fix: needs you: the tool cannot write this\n",
+            "\n  Repository: acme/app\n",
+            "    2. the wiki is open to all users\n",
+            "       fix: needs you: the tool cannot write this\n",
+        )),
+        "{details}"
     );
 }
