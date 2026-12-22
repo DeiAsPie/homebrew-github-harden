@@ -438,18 +438,18 @@ async fn inspect_single_repo(
             .as_ref()
             .is_some_and(|(_, text)| codeowners_protects_workflows(text));
 
-    let actions_enabled = if !is_fork && actions_resp.is_success() {
-        actions_resp
-            .json::<Value>()
-            .ok()
-            .and_then(|v| v.get("enabled").and_then(Value::as_bool))
+    let (actions_enabled, workflows) = if is_fork {
+        (None, BTreeMap::new())
     } else {
-        None
-    };
-    let workflows = if is_fork {
-        BTreeMap::new()
-    } else {
-        files
+        let enabled = if actions_resp.is_success() {
+            actions_resp
+                .json::<Value>()
+                .ok()
+                .and_then(|v| v.get("enabled").and_then(Value::as_bool))
+        } else {
+            None
+        };
+        let workflows = files
             .workflows
             .iter()
             .map(|(name, text)| {
@@ -460,7 +460,8 @@ async fn inspect_single_repo(
                 };
                 (key, text.clone())
             })
-            .collect()
+            .collect();
+        (enabled, workflows)
     };
     let protection_ctx = RepoProtectionContext {
         repo: full_name.to_string(),

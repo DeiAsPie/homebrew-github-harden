@@ -27,7 +27,6 @@ pub(crate) struct GuardDiscoveryContext {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PrivacyGuardStatus {
-    pub actions_read_failed: bool,
     pub actions_enabled: Option<bool>,
     pub guard_ready: bool,
     pub remove_guard_reason: Option<String>,
@@ -94,7 +93,7 @@ pub(crate) async fn plan_privacy_guard(
     transport: &dyn Transport,
     ctx: &GuardDiscoveryContext,
     store: &mut PlanStore,
-) -> Result<PrivacyGuardStatus, TransportError> {
+) -> Result<Option<PrivacyGuardStatus>, TransportError> {
     let repo = &ctx.repo;
     let branch = &ctx.default_branch;
     let mut guard_ready = false;
@@ -128,13 +127,7 @@ pub(crate) async fn plan_privacy_guard(
                 repo,
                 &format!("required checks: cannot read the Actions setting: {msg}"),
             );
-            return Ok(PrivacyGuardStatus {
-                actions_read_failed: true,
-                actions_enabled: None,
-                guard_ready: false,
-                remove_guard_reason: None,
-                pending_action: None,
-            });
+            return Ok(None);
         }
     }
 
@@ -318,13 +311,12 @@ pub(crate) async fn plan_privacy_guard(
         }
     }
 
-    Ok(PrivacyGuardStatus {
-        actions_read_failed: false,
+    Ok(Some(PrivacyGuardStatus {
         actions_enabled,
         guard_ready,
         remove_guard_reason,
         pending_action,
-    })
+    }))
 }
 
 /// Discover required status check names from the latest merged pull request.

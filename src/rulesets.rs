@@ -989,10 +989,10 @@ async fn plan_repo_required_checks(
         workflows: ctx.workflows.clone(),
         workflows_complete: ctx.workflows_complete,
     };
-    let guard_status = plan_privacy_guard(transport, &guard_ctx, store).await?;
-    if guard_status.actions_read_failed {
+    // `None`: the Actions setting cannot be read, and the findings say so.
+    let Some(guard_status) = plan_privacy_guard(transport, &guard_ctx, store).await? else {
         return Ok(());
-    }
+    };
     let removed = guard_status
         .remove_guard_reason
         .is_some_and(|why| remove_repo_guard_checks(repo, rulesets, &why, store));
