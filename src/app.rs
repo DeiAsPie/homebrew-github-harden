@@ -11,7 +11,7 @@ use crate::account::{
 };
 use crate::auth::{resolve_account_token, AuthError};
 use crate::cli::{CommandMode, USAGE_TEXT};
-use crate::findings::{prune, Finding, FindingKind, Owner};
+use crate::findings::{Finding, FindingKind};
 use crate::inspector::{
     format_audit_output, plan_workflow_token_action, AuditResult, InspectorConfig, RepoInspector,
 };
@@ -97,7 +97,7 @@ fn utc_iso_timestamp() -> String {
     format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
 }
 
-/// Inspect a single GitHub organization (read-only) and append planned changes/reports to `store`.
+/// Inspect a single GitHub organization (read-only) and append planned changes and findings to `store`.
 pub async fn inspect_org(
     transport: &dyn Transport,
     org: &str,
@@ -387,7 +387,7 @@ async fn plan_security_default(
     Ok(())
 }
 
-/// Inspect a single fork repository (read-only) and append planned changes/reports to `store`.
+/// Inspect a single fork repository (read-only) and append planned changes and findings to `store`.
 pub async fn inspect_fork(
     transport: &dyn Transport,
     full_name: &str,
@@ -548,8 +548,8 @@ pub async fn inspect_fork(
     }
 
     if dependabot_count > 0 {
-        store.add_finding(Finding::new(
-            Owner::Repository(full_name.to_string()),
+        store.add_finding(Finding::for_repository(
+            full_name,
             FindingKind::OpenDependabotPullRequests {
                 count: dependabot_count,
             },
@@ -557,11 +557,6 @@ pub async fn inspect_fork(
     }
 
     Ok(())
-}
-
-/// Keep only the findings that the audit summary shows.
-pub fn audit_prune(store: &mut PlanStore) {
-    store.set_findings(prune(store.findings().to_vec()));
 }
 
 async fn confirm_account(
@@ -1137,7 +1132,7 @@ async fn scan_audit_scope(
     for fork in scope.forks {
         inspect_fork(transport, fork, scope.since, &mut store).await?;
     }
-    audit_prune(&mut store);
+    store.prune_findings();
 
     let mut scanned_repos = scope.orgs.to_vec();
     scanned_repos.extend(repo_res.scanned_repos);

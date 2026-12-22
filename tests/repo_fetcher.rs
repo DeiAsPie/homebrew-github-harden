@@ -106,8 +106,13 @@ async fn test_graphql_batch_fetches_repo_files_and_workflows_in_one_call() {
         finding_sentences(&result.store)
             .iter()
             .all(|r| r.contains("no merged pull request")),
-        "unexpected reports: {:?}",
+        "unexpected findings: {:?}",
         finding_sentences(&result.store)
+    );
+    // The privacy guard checks are required, so only the CI jobs are skipped.
+    assert_eq!(
+        finding_sentences(&result.store),
+        ["acme/widget: required checks: skipped for the CI jobs, no merged pull request to take check names from"]
     );
 
     let reqs = mock.recorded_requests();

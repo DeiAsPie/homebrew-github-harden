@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::findings::{Finding, FindingKind, MergeBlocker, Owner};
+use crate::findings::{prune, Finding, FindingKind, MergeBlocker};
 use crate::transport::{
     api_error_message, fetch_raw_repo_file, ApiRequest, Method, RawFileResult, Transport,
     TransportError,
@@ -468,7 +468,7 @@ pub struct ApplyReport {
     pub skipped: Vec<String>,
 }
 
-/// Typed store for planned repository/organization changes, reports, and skipped items.
+/// Typed store for planned repository/organization changes, findings, and skipped items.
 #[derive(Debug, Clone, Default)]
 pub struct PlanStore {
     records: Vec<PlanRecord>,
@@ -502,14 +502,14 @@ impl PlanStore {
         self.findings.extend(other.findings);
     }
 
-    /// Record a repository merge-settings `PATCH`, or a report if a blocker prevents it.
+    /// Record a repository merge-settings `PATCH`, or a finding if a blocker prevents it.
     pub fn plan_merge(&mut self, repo: &str, diff: Option<&str>, blocker: Option<&MergeBlocker>) {
         let Some(diff) = diff.filter(|d| !d.is_empty()) else {
             return;
         };
         if let Some(blocker) = blocker {
-            self.add_finding(Finding::new(
-                Owner::Repository(repo.to_string()),
+            self.add_finding(Finding::for_repository(
+                repo,
                 FindingKind::MergeSettingsHeld {
                     blocker: blocker.clone(),
                 },
@@ -536,8 +536,9 @@ impl PlanStore {
         &self.findings
     }
 
-    pub fn set_findings(&mut self, findings: Vec<Finding>) {
-        self.findings = findings;
+    /// Keep only the findings that the audit summary shows.
+    pub fn prune_findings(&mut self) {
+        self.findings = prune(std::mem::take(&mut self.findings));
     }
 
 

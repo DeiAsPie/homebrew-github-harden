@@ -69,7 +69,7 @@ pub(crate) struct FoundChecks {
     pub number: Option<u64>,
     pub require: Vec<RequiredCheck>,
     pub excluded: String,
-    pub findings: Vec<FindingKind>,
+    pub finding_kinds: Vec<FindingKind>,
 }
 
 fn guard_job_names(workflow_text: &str) -> Vec<String> {
@@ -333,7 +333,7 @@ pub(crate) async fn find_repo_checks(
         number: None,
         require: Vec::new(),
         excluded: String::new(),
-        findings: vec![kind],
+        finding_kinds: vec![kind],
     };
     let skipped = |reason: String| FindingKind::RequiredChecksSkipped {
         ci_jobs_only: guard_ready,
@@ -368,9 +368,9 @@ pub(crate) async fn find_repo_checks(
         });
 
     let Some(last_pr) = last_merged else {
-        return Ok(unknown(skipped(format!(
-            "no merged pull request to take check names from"
-        ))));
+        return Ok(unknown(skipped(
+            "no merged pull request to take check names from".to_string(),
+        )));
     };
 
     let number = last_pr.get("number").and_then(Value::as_u64).unwrap_or(0);
@@ -555,7 +555,7 @@ pub(crate) async fn find_repo_checks(
     }
 
     let excluded = excluded_parts.join("; ");
-    let findings = if excluded.is_empty() {
+    let finding_kinds = if excluded.is_empty() {
         Vec::new()
     } else {
         vec![FindingKind::RequiredChecksNotRequired {
@@ -568,7 +568,7 @@ pub(crate) async fn find_repo_checks(
         number: Some(number),
         require,
         excluded,
-        findings,
+        finding_kinds,
     })
 }
 

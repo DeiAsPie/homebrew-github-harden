@@ -6,8 +6,10 @@
 pub enum Owner {
     Repository(String),
     Organisation(String),
+    /// The GitHub account of the user. No producer makes it yet: the account
+    /// audit has its own finding type.
     Account,
-    /// The run as a whole.
+    /// The run as a whole. No producer makes it yet.
     Run,
 }
 
@@ -72,6 +74,18 @@ pub enum FindingKind {
     FreeText(String),
 }
 
+impl From<&str> for FindingKind {
+    fn from(text: &str) -> Self {
+        FindingKind::FreeText(text.to_string())
+    }
+}
+
+impl From<String> for FindingKind {
+    fn from(text: String) -> Self {
+        FindingKind::FreeText(text)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub owner: Owner,
@@ -87,14 +101,14 @@ impl Finding {
         Self::new(owner, FindingKind::FreeText(text.into()))
     }
 
-    /// A free-text finding of a repository ("OWNER/REPO").
-    pub fn for_repository(name: &str, text: impl Into<String>) -> Self {
-        Self::free_text(Owner::Repository(name.to_string()), text)
+    /// A finding of a repository ("OWNER/REPO"). A text gives the free-text kind.
+    pub fn for_repository(name: &str, kind: impl Into<FindingKind>) -> Self {
+        Self::new(Owner::Repository(name.to_string()), kind.into())
     }
 
-    /// A free-text finding of an organisation.
-    pub fn for_organisation(name: &str, text: impl Into<String>) -> Self {
-        Self::free_text(Owner::Organisation(name.to_string()), text)
+    /// A finding of an organisation. A text gives the free-text kind.
+    pub fn for_organisation(name: &str, kind: impl Into<FindingKind>) -> Self {
+        Self::new(Owner::Organisation(name.to_string()), kind.into())
     }
 
     /// The text of the finding, without its owner.

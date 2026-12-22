@@ -117,7 +117,7 @@ impl RepoOutcome {
 
     fn add_finding(&mut self, kind: FindingKind) {
         self.store
-            .add_finding(Finding::new(Owner::Repository(self.repo.clone()), kind));
+            .add_finding(Finding::for_repository(&self.repo, kind));
     }
 }
 
@@ -1265,7 +1265,9 @@ fn format_for_you_to_do(findings: &[Finding], n: &mut usize, out: &mut String) {
                 .entry(repo.clone())
                 .or_default()
                 .push(finding.agent_hint()),
-            _ => other.push(finding.sentence()),
+            Owner::Organisation(_) | Owner::Account | Owner::Run => {
+                other.push(finding.sentence())
+            }
         }
     }
 

@@ -582,8 +582,8 @@ pub async fn plan_repo_protection(
                 }
                 if classic.pointer("/lock_branch/enabled").and_then(Value::as_bool) == Some(true) {
                     blocked_by = Some(MergeBlocker::ClassicBranchLock);
-                    store.add_finding(Finding::new(
-                        Owner::Repository(owner.to_string()),
+                    store.add_finding(Finding::for_repository(
+                        owner,
                         FindingKind::ClassicProtectionLock {
                             branch: branch.clone(),
                             merge_settings_note: false,
@@ -1022,8 +1022,8 @@ async fn plan_repo_required_checks(
         return Ok(());
     }
     if guard_status.actions_enabled != Some(true) {
-        store.add_finding(Finding::new(
-            Owner::Repository(repo.to_string()),
+        store.add_finding(Finding::for_repository(
+            repo,
             FindingKind::RequiredChecksSkipped {
                 ci_jobs_only: false,
                 reason: "Actions is off".to_string(),
@@ -1040,8 +1040,8 @@ async fn plan_repo_required_checks(
         &ctx.workflows,
     )
     .await?;
-    for kind in checks_res.findings {
-        store.add_finding(Finding::new(Owner::Repository(repo.to_string()), kind));
+    for kind in checks_res.finding_kinds {
+        store.add_finding(Finding::for_repository(repo, kind));
     }
 
     let found = find_repo_checks_ruleset(rulesets);
@@ -1122,8 +1122,8 @@ async fn plan_repo_required_checks(
 
     if wanted.is_empty() {
         if checks_res.known && checks_res.excluded.is_empty() {
-            store.add_finding(Finding::new(
-                Owner::Repository(repo.to_string()),
+            store.add_finding(Finding::for_repository(
+                repo,
                 FindingKind::RequiredChecksSkipped {
                     ci_jobs_only: false,
                     reason: "no check qualifies".to_string(),

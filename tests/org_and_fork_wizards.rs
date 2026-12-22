@@ -1532,3 +1532,38 @@ async fn audit_keeps_order_of_findings_without_repository() {
     assert_eq!(printed, expected);
     assert_eq!(code, 1);
 }
+
+// The prune step drops the held merge settings only for the classic branch
+// lock. For classic linear history the finding stays.
+#[tokio::test]
+async fn audit_shows_merge_settings_held_by_linear_history() {
+    let (code, printed) = audit_one_repo(
+        |mock| {
+            mock.with_http_json(
+                Method::Get,
+                "repos/alice/app/branches/main/protection",
+                200,
+                json!({ "required_linear_history": { "enabled": true } }),
+            )
+        },
+        app_repo_that_keeps_merged_branches(),
+        ALL_FILES,
+    )
+    .await;
+
+    let expected = [
+        ACCOUNT_LINE,
+        SCANNED_ONE_REPO,
+        FOR_YOU_TO_DO,
+        "    1. alice/app:\n",
+        "       - classic protection requires linear history (this stops merge commits): https://github.com/alice/app/settings/branches\n",
+        "       - classic branch protection on main coexists with rulesets: verify rulesets cover its rules, then delete classic protection to avoid rule conflicts: https://github.com/alice/app/settings/branches\n",
+        "       - merge settings are not changed, because of classic linear history\n",
+        "       Verify after merging PRs: github-harden repo alice/app --details\n",
+        "\nFindings: 3 in 1 group(s). Low-risk fixes: 0. Fixes with their own question: 0. For you to do: 3.\n",
+        AUDIT_TAIL,
+    ]
+    .concat();
+    assert_eq!(printed, expected);
+    assert_eq!(code, 1);
+}
