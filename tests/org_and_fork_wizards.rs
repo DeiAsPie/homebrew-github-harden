@@ -408,6 +408,19 @@ async fn test_org_and_fork_inspection_and_audit_fix_flow() {
     let stdout = String::from_utf8_lossy(&out);
     assert!(stdout.contains("Fixes the tool can make"));
     assert!(stdout.contains("To undo (as alice): 2 commands"));
+
+    assert!(stdout.contains("Reading back what is still different..."));
+    let reqs = transport.recorded_requests();
+    for path in ["orgs/acme", "repos/alice/my-fork"] {
+        let reads = reqs
+            .iter()
+            .filter(|r| r.method == Method::Get && r.path == path)
+            .count();
+        assert!(
+            reads >= 2,
+            "expected the read-back to read {path} again, got {reads} read(s)"
+        );
+    }
 }
 
 #[tokio::test]
