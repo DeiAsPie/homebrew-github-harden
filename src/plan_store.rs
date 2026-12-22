@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::findings::{prune, Finding, FindingKind, MergeBlocker};
 use crate::transport::{
     api_error_message, fetch_raw_repo_file, ApiRequest, Method, RawFileResult, Transport,
     TransportError,
@@ -467,12 +468,12 @@ pub struct ApplyReport {
     pub skipped: Vec<String>,
 }
 
-/// Typed store for planned repository/organization changes, reports, and skipped items.
+/// Typed store for planned repository/organization changes, findings, and skipped items.
 #[derive(Debug, Clone, Default)]
 pub struct PlanStore {
     records: Vec<PlanRecord>,
     actions: Vec<PlanAction>,
-    reports: Vec<String>,
+    findings: Vec<Finding>,
 }
 
 impl PlanStore {
@@ -491,26 +492,28 @@ impl PlanStore {
         self.actions.push(planned.action);
     }
 
-    pub fn add_report(&mut self, repo: &str, message: &str) {
-        self.reports.push(format!("{repo}: {message}"));
+    pub fn add_finding(&mut self, finding: Finding) {
+        self.findings.push(finding);
     }
 
     pub fn merge(&mut self, other: PlanStore) {
         self.records.extend(other.records);
         self.actions.extend(other.actions);
-        self.reports.extend(other.reports);
+        self.findings.extend(other.findings);
     }
 
-    /// Record a repository merge-settings `PATCH`, or a report if a blocker prevents it.
-    pub fn plan_merge(&mut self, repo: &str, diff: Option<&str>, blocker: Option<&str>) {
+    /// Record a repository merge-settings `PATCH`, or a finding if a blocker prevents it.
+    pub fn plan_merge(&mut self, repo: &str, diff: Option<&str>, blocker: Option<&MergeBlocker>) {
         let Some(diff) = diff.filter(|d| !d.is_empty()) else {
             return;
         };
-        if let Some(blocker) = blocker.filter(|b| !b.is_empty()) {
-            self.add_report(
+        if let Some(blocker) = blocker {
+            self.add_finding(Finding::for_repository(
                 repo,
-                &format!("merge settings are not changed, because of {blocker}"),
-            );
+                FindingKind::MergeSettingsHeld {
+                    blocker: blocker.clone(),
+                },
+            ));
             return;
         }
         self.add_action(PlannedAction {
@@ -529,13 +532,15 @@ impl PlanStore {
         &self.records
     }
 
-    pub fn reports(&self) -> &[String] {
-        &self.reports
+    pub fn findings(&self) -> &[Finding] {
+        &self.findings
     }
 
-    pub fn set_reports(&mut self, reports: Vec<String>) {
-        self.reports = reports;
+    /// Keep only the findings that the audit summary shows.
+    pub fn prune_findings(&mut self) {
+        self.findings = prune(std::mem::take(&mut self.findings));
     }
+
 
     /// Returns `(low_count, own_count)`.
     pub fn counts(&self) -> (usize, usize) {

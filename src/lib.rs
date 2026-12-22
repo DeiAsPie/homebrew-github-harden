@@ -3,6 +3,7 @@ pub mod app;
 pub mod auth;
 pub mod checks;
 pub mod cli;
+pub mod findings;
 pub mod inspector;
 pub mod plan_store;
 pub mod rulesets;

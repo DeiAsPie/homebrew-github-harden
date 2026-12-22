@@ -8,6 +8,9 @@ use github_harden::rulesets::{
 use github_harden::transport::{Method, MockTransport};
 use serde_json::{json, Value};
 
+mod common;
+use common::finding_sentences;
+
 #[tokio::test]
 async fn test_unified_rulesets_diff_org_evaluate_promote_and_classic_warnings() {
     // 1. Organization rulesets:
@@ -170,7 +173,7 @@ async fn test_unified_rulesets_diff_org_evaluate_promote_and_classic_warnings() 
     assert!(outcome.blocked_by.is_none());
 
     // Classic protection warnings
-    let reports = repo_store.reports().join("\n");
+    let reports = finding_sentences(&repo_store).join("\n");
     assert!(
         reports.contains("classic branch protection on main coexists with rulesets"),
         "expected classic coexistence warning, got: {reports}"
