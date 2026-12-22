@@ -1,7 +1,10 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::transport::{ApiRequest, Method, Transport, TransportError};
+use crate::transport::{
+    api_error_message, fetch_raw_repo_file, ApiRequest, Method, RawFileResult, Transport,
+    TransportError,
+};
 
 const REPO_BATCH_QUERY: &str = r#"query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
@@ -103,12 +106,6 @@ pub struct FetchedRepoFiles {
     pub errors: Vec<String>,
 }
 
-pub enum RawFileResult {
-    Content(String),
-    NotFound,
-    Error(String),
-}
-
 pub enum FileCheckResult {
     Exists,
     Missing,
@@ -125,23 +122,6 @@ struct GraphQlEnvelope {
 #[derive(Debug, Deserialize)]
 struct GraphQlData {
     repository: Option<RepoBatch>,
-}
-
-/// Extract a human-readable message from a GitHub API error response.
-pub fn api_error_message(status: u16, body: &str) -> String {
-    if let Ok(val) = serde_json::from_str::<Value>(body) {
-        if let Some(msg) = val.get("message").and_then(Value::as_str) {
-            if !msg.is_empty() {
-                return msg.to_string();
-            }
-        }
-    }
-    let trimmed = body.trim();
-    if trimmed.is_empty() {
-        format!("HTTP {status}")
-    } else {
-        trimmed.to_string()
-    }
 }
 
 /// Fetch repository file-existence entries and `.github/workflows` blobs in one GraphQL call.
@@ -174,27 +154,6 @@ pub async fn fetch_repo_batch(
     }
 
     Ok(envelope.data.and_then(|d| d.repository))
-}
-
-/// Fetch raw file content via REST, distinguishing 404 from non-404 errors.
-pub async fn fetch_raw_repo_file(
-    transport: &dyn Transport,
-    full_name: &str,
-    path: &str,
-) -> Result<RawFileResult, TransportError> {
-    let req = ApiRequest::new(Method::Get, format!("repos/{full_name}/contents/{path}"))
-        .with_header("Accept", "application/vnd.github.raw");
-    let resp = transport.request(req).await?;
-    if resp.is_success() {
-        return Ok(RawFileResult::Content(resp.body));
-    }
-    if resp.status == 404 {
-        return Ok(RawFileResult::NotFound);
-    }
-    Ok(RawFileResult::Error(api_error_message(
-        resp.status,
-        &resp.body,
-    )))
 }
 
 /// Check if any candidate path exists via REST `contents/` endpoint.

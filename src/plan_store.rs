@@ -3,8 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::fetcher::{api_error_message, fetch_raw_repo_file, RawFileResult};
-use crate::transport::{ApiRequest, Method, Transport, TransportError};
+use crate::transport::{
+    api_error_message, fetch_raw_repo_file, ApiRequest, Method, RawFileResult, Transport,
+    TransportError,
+};
 
 pub const GUARD_PATH: &str = ".github/workflows/privacy-guard.yml";
 pub const GUARD_BRANCH: &str = "github-harden/privacy-guard";

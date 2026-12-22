@@ -92,6 +92,50 @@ impl ApiResponse {
     }
 }
 
+/// Extract a human-readable message from a GitHub API error response.
+pub fn api_error_message(status: u16, body: &str) -> String {
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
+        if let Some(msg) = val.get("message").and_then(serde_json::Value::as_str) {
+            if !msg.is_empty() {
+                return msg.to_string();
+            }
+        }
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        format!("HTTP {status}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub enum RawFileResult {
+    Content(String),
+    NotFound,
+    Error(String),
+}
+
+/// Fetch raw file content via REST, distinguishing 404 from non-404 errors.
+pub async fn fetch_raw_repo_file(
+    transport: &dyn Transport,
+    full_name: &str,
+    path: &str,
+) -> Result<RawFileResult, TransportError> {
+    let req = ApiRequest::new(Method::Get, format!("repos/{full_name}/contents/{path}"))
+        .with_header("Accept", "application/vnd.github.raw");
+    let resp = transport.request(req).await?;
+    if resp.is_success() {
+        return Ok(RawFileResult::Content(resp.body));
+    }
+    if resp.status == 404 {
+        return Ok(RawFileResult::NotFound);
+    }
+    Ok(RawFileResult::Error(api_error_message(
+        resp.status,
+        &resp.body,
+    )))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandOutput {
     pub status: i32,
