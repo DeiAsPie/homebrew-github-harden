@@ -390,7 +390,9 @@ async fn collect_via_rest(
         .await?;
     if branch_resp.is_success() {
         out.has_branch = true;
-    } else if branch_resp.status != 404 {
+    } else if branch_resp.status == 404 {
+        out.is_empty_repo = true;
+    } else {
         let err = api_error_message(branch_resp.status, &branch_resp.body);
         out.errors
             .push(format!("cannot read branch {default_branch}: {err}"));
