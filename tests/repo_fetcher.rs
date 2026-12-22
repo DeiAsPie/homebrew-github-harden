@@ -9,7 +9,7 @@ use github_harden::inspector::{
     DEFAULT_MAX_CONCURRENT_REPOS, DEFAULT_MAX_IN_FLIGHT_HTTP,
 };
 use github_harden::plan_store::ApplyMode;
-use github_harden::rulesets::{build_ruleset_body, CHECKS_RULESET, PR_RULESET, STANDARD_RULESETS};
+use github_harden::rulesets::{CHECKS_RULESET, PR_RULESET, STANDARD_RULESETS};
 use github_harden::transport::{
     ApiRequest, ApiResponse, CommandOutput, Method, MockTransport, Transport, TransportError,
 };
@@ -36,6 +36,67 @@ fn repo_json(full_name: &str, private: bool, owner_type: &str) -> serde_json::Va
     })
 }
 
+// Written by hand, not with the production builder, so that the expected
+// shapes do not depend on the code under test.
+fn mock_ruleset_body(
+    name: &str,
+    custom_rules: Option<Vec<serde_json::Value>>,
+    approvals: u64,
+    require_codeowner_review: bool,
+) -> serde_json::Value {
+    let mut target = "branch";
+    let mut include = "~ALL";
+    let rules = match name {
+        "agent-no-force-signed" => vec![
+            json!({ "type": "non_fast_forward" }),
+            json!({ "type": "required_signatures" }),
+        ],
+        "agent-keep-default-branch" => {
+            include = "~DEFAULT_BRANCH";
+            vec![json!({ "type": "deletion" })]
+        }
+        "agent-tags-no-move-no-delete" => {
+            target = "tag";
+            include = "refs/tags/v*.*.*";
+            vec![
+                json!({ "type": "deletion" }),
+                json!({ "type": "non_fast_forward" }),
+            ]
+        }
+        n if n == PR_RULESET => {
+            include = "~DEFAULT_BRANCH";
+            vec![
+                json!({ "type": "deletion" }),
+                json!({ "type": "non_fast_forward" }),
+                json!({
+                    "type": "pull_request",
+                    "parameters": {
+                        "required_approving_review_count": approvals,
+                        "dismiss_stale_reviews_on_push": true,
+                        "require_code_owner_review": require_codeowner_review,
+                        "require_last_push_approval": approvals > 0,
+                        "required_review_thread_resolution": true,
+                        "allowed_merge_methods": ["merge"]
+                    }
+                }),
+            ]
+        }
+        "agent-required-checks" => {
+            include = "~DEFAULT_BRANCH";
+            custom_rules.unwrap_or_default()
+        }
+        _ => custom_rules.unwrap_or_default(),
+    };
+    json!({
+        "name": name,
+        "target": target,
+        "enforcement": "active",
+        "bypass_actors": [],
+        "conditions": { "ref_name": { "include": [include], "exclude": [] } },
+        "rules": rules
+    })
+}
+
 fn compliant_rulesets_fixtures(
     mut mock: MockTransport,
     full_name: &str,
@@ -50,14 +111,7 @@ fn compliant_rulesets_fixtures(
         .enumerate()
     {
         let id = idx + 1;
-        let mut body = build_ruleset_body(
-            name,
-            None,
-            "active",
-            None,
-            approvals,
-            require_codeowner_review,
-        );
+        let mut body = mock_ruleset_body(name, None, approvals, require_codeowner_review);
         if let Some(obj) = body.as_object_mut() {
             obj.insert("id".to_string(), json!(id));
             obj.insert("source_type".to_string(), json!("Repository"));
@@ -75,7 +129,7 @@ fn compliant_rulesets_fixtures(
         );
     }
     let checks_id = STANDARD_RULESETS.len() + 2;
-    let mut checks_body = build_ruleset_body(
+    let mut checks_body = mock_ruleset_body(
         CHECKS_RULESET,
         Some(vec![json!({
             "type": "required_status_checks",
@@ -87,8 +141,6 @@ fn compliant_rulesets_fixtures(
                 ]
             }
         })]),
-        "active",
-        None,
         approvals,
         require_codeowner_review,
     );
