@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
+mod fetcher;
+
+use self::fetcher::{fetch_repo_files, FetchedRepoFiles};
 use crate::checks::{plan_repo_checks, ChecksContext};
-use crate::fetcher::{fetch_repo_files, FetchedRepoFiles};
 use crate::plan_store::{MergeSettings, PlanAction, PlanStore, PlannedAction};
 use crate::rulesets::{plan_repo_rulesets, RulesetContext};
 use crate::transport::{
